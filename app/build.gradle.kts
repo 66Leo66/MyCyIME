@@ -66,6 +66,9 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
 
+val myCyImeArm64 = providers.gradleProperty("mycyimeArm64").orNull == "true"
+val apkAbis = if (myCyImeArm64) listOf("arm64-v8a") else listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+
 android {
     namespace = "com.kingzcheung.xime"
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/plugin-market-assets").get().asFile)
@@ -120,7 +123,7 @@ android {
 
         // NDK 配置
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            abiFilters += apkAbis
         }
 
         // 构建信息
@@ -287,10 +290,10 @@ android {
     // 分架构打包
     splits {
         abi {
-            isEnable = true
+            isEnable = !myCyImeArm64
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-            isUniversalApk = true
+            include(*apkAbis.toTypedArray())
+            isUniversalApk = !myCyImeArm64
         }
     }
 }
@@ -298,7 +301,7 @@ android {
 android.applicationVariants.all {
     val appName = "CyIME"
     outputs.all {
-        val abi = filters.find { it.filterType.toString() == "ABI" }?.identifier ?: "universal"
+        val abi = filters.find { it.filterType.toString() == "ABI" }?.identifier ?: if (myCyImeArm64) "arm64-v8a" else "universal"
         val buildLabel = if (buildType.name == "debug") "-debug" else ""
         val edition = if (providers.gradleProperty("bundleModels").orNull == "true") "-full" else ""
         (this as BaseVariantOutputImpl).outputFileName = "$appName-$versionName$edition$buildLabel-$abi.apk"

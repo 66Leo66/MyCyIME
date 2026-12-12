@@ -25,7 +25,7 @@ jobs:
           java-version: '21'
           cache: gradle
       - name: Run fork regression tests
-        run: bash .github/scripts/check-fork.sh
+        run: bash .github/scripts/check-fork.sh --info
       - name: Save test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

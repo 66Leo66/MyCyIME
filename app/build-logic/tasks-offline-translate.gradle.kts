@@ -11,7 +11,11 @@ import java.security.MessageDigest
 // <dir>/libcytranslate-<hash8>-<abi>.so, with <dir> from -Pcyime.translateLibDir, CYIME_TRANSLATE_LIB_DIR or
 // .codex-artifacts/offline-translate/libs. Otherwise it is downloaded from Release `models` / ModelScope.
 // Empty map = no library yet: the APK builds without it (offline translation unsupported everywhere).
-val offlineTranslateLibraryHashes = mapOf<String, String>(
+// The standalone builds are unavailable upstream. For the fork's ARM64 package
+// use the stripped library from the pinned official APK, verified separately.
+val offlineTranslateLibraryHashes = if (providers.gradleProperty("mycyimeArm64").orNull == "true") {
+    mapOf("arm64-v8a" to "a95f931495a5e87e5af29b04b7fbee09ce7fce2231c5c1e86c2363b3a99eb252")
+} else mapOf<String, String>(
     "arm64-v8a" to "fbc9172835c1d860f146685d1e77b79e11cc2e4f2aa6c027a9e8023c88a23f55",
     "x86_64" to "78f1b569ce0d59628a4482059dc4b8cb1714ae86bbb50ecf9833110ec3286ae4",
 )

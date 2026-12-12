@@ -53,8 +53,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Install Android tools
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865' 'cmake;3.22.1'
+      - name: Install CMake with the runner's Android SDK
+        run: |
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)
+          "$manager" 'cmake;3.22.1'
+          test -x "$ANDROID_HOME/ndk/29.0.14206865/ndk-build"
       - name: Assemble ARM64 release
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -90,8 +93,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: unsigned-arm64
-      - name: Install signing tools
-        run: sdkmanager 'build-tools;36.0.0'
       - name: Sign and verify the APK
         env:
           TAG: ${{ needs.build.outputs.tag }}

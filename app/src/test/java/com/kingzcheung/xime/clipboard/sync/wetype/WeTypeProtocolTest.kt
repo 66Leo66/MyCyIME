@@ -126,7 +126,8 @@ class WeTypeProtocolTest {
 
         val generated = WeTypeProtocol.generateDeviceCode()
         assertTrue(WeTypeProtocol.isValidDeviceCode(generated))
-        assertFalse(WeTypeProtocol.isValidDeviceCode(generated.dropLast(1) + "0"))
+        val wrongDigit = if (generated.last() == '0') '1' else '0'
+        assertFalse(WeTypeProtocol.isValidDeviceCode(generated.dropLast(1) + wrongDigit))
     }
 
     @Test

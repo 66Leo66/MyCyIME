@@ -16,6 +16,10 @@ import java.security.MessageDigest
  *
  * 代价：进程启动后在后台读一次签名、算一次 SHA-256（约 1 KB 证书），不到 5 ms，结果缓存，打字时不经过。
  * 没有开关，不进 perf_costs.json 那张按开关登记的表。
+ *
+ * 2026-12-02：自建密钥编的包每次都被判成 [Result.FOREIGN]、设置页每次都弹提示（用户要求去掉），
+ * [com.kingzcheung.xime.security.InstallIntegrityWarning] 已不再从 MainActivity 调用。
+ * 检测逻辑和单测都留着，以后要再启用直接调一次就行。
  */
 object InstallIntegrity {
 

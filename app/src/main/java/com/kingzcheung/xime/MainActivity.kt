@@ -306,7 +306,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 装的不是作者签名的包就提示（每次打开设置一次）。
-                    com.kingzcheung.xime.security.InstallIntegrityWarning()
+                    // 2026-12-02 用户要求去掉：自建包用的不是作者密钥，每次打开都弹。InstallIntegrity
+                    // 本身留着（classify 有单测），以后要在别处用还能直接用。
 
                     Box(
                         modifier = Modifier

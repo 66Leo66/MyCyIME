@@ -1,11 +1,15 @@
 package com.kingzcheung.xime.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.twotone.AlternateEmail
+import androidx.compose.material.icons.twotone.AutoAwesome
 import androidx.compose.material.icons.twotone.EmojiEmotions
 import androidx.compose.material.icons.twotone.FontDownload
 import androidx.compose.material.icons.twotone.Functions
@@ -16,6 +20,7 @@ import androidx.compose.material.icons.twotone.SpaceBar
 import androidx.compose.material.icons.twotone.Spellcheck
 import androidx.compose.material.icons.twotone.Translate
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.settings.SettingsPreferences
+import androidx.compose.ui.unit.sp
+import com.kingzcheung.xime.ui.i18n.Text
 
 /*
  * 语言与方案 › 中文输入 / 英文输入（11-02 整理设置）：原来都排在「语言与方案」一页里，约 30 行，模糊音 13 行夹在中间；
@@ -190,6 +197,42 @@ private fun LeaveEnglishOnOpenToggle() {
 }
 
 @Composable
+private fun EnglishPredictionToggle() {
+    val context = LocalContext.current
+    val on = com.kingzcheung.xime.ui.keyboard.rememberEnglishPredictionOn()
+    SettingsToggleItem(Icons.TwoTone.AutoAwesome, "英文联想",
+        "关掉后英文状态不显示任何候选，候选栏换成工具栏",
+        checked = on, onCheckedChange = { SettingsPreferences.setEnglishPredictionEnabled(context, it) })
+}
+
+/** 英文键盘空格左侧那一格放什么：逗号键 / 英文联想开关 / 不显示。中文键盘不受影响。 */
+@Composable
+private fun EnglishLeftPunctuationChoice() {
+    val context = LocalContext.current
+    val input = com.kingzcheung.xime.ui.keyboard.rememberKeyboardInputPreferences()
+    val current = input.englishLeftPunctuation
+    Column(Modifier.settingsSearchAnchor("英文键盘左键", bleed = 16.dp, bleedVertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("英文键盘左键", style = MaterialTheme.typography.titleSmall)
+        Text("空格左侧那一格。中文键盘不受影响。", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation.entries.forEach { option ->
+                IllustratedChoiceCard(option.label, current == option,
+                    onClick = { input.copy(englishLeftPunctuation = option).save(context) },
+                    modifier = Modifier.weight(1f), tag = "english-left-punctuation:${option.id}") {
+                    Text(if (option == com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation.PREDICTION) "联想" else
+                        if (option == com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation.HIDDEN) "—" else ",",
+                        fontSize = 12.sp)
+                }
+            }
+        }
+        Text(current.description, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun EnglishInputSection() {
     val context = LocalContext.current
     val input = com.kingzcheung.xime.ui.keyboard.rememberKeyboardInputPreferences()
@@ -205,7 +248,11 @@ private fun EnglishInputSection() {
             checked = input.englishAutoSpace, onCheckedChange = { input.copy(englishAutoSpace = it).save(context) })
         AutoSpaceLegend("english-auto-space-legend", "点 world", "hello world", "|", input.englishAutoSpace)
         HorizontalDivider()
+        EnglishPredictionToggle()
+        HorizontalDivider()
         EnglishSuggestionToggles()
+        HorizontalDivider()
+        EnglishLeftPunctuationChoice()
         HorizontalDivider()
         SettingsToggleItem(Icons.TwoTone.SpaceBar, "标点后自动加空格",
             "英文打 , . ? ! 后自动加一个空格",

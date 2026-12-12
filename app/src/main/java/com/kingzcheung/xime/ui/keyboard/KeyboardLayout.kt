@@ -1193,14 +1193,32 @@ fun KeyboardLayout(
                     val bottom = letterKeyboardBottomRow(keyRows, fourteenKey || zhuyin)
                     // 空格左侧逗号、右侧句号；只开逗号时沿用原配置的逗号键。
                     val bottomPrefs = LocalKeyboardInputPreferences.current
-                    val commaOnLeft = bottomPrefs.qwertyCommaKey
-                    // 注音对齐排列：空格右边放 ㄦ 和删除键，不放句号键（句号在逗号键上滑和长按里）。
+                    val englishBottom = isAsciiMode || uiState.inputProfile.language.typesLettersDirectly
+                    // 英文键盘左侧那一格可以换成英文联想开关或不显示（中文永远按左侧逗号键开关）。
+                    val englishLeft = if (englishBottom) bottomPrefs.englishLeftPunctuation else EnglishLeftPunctuation.COMMA
+                    val commaOnLeft = bottomPrefs.qwertyCommaKey && englishLeft == EnglishLeftPunctuation.COMMA
                     val periodOnRight = bottomPrefs.qwertyPeriodKey && !zhuyinAligned
                     val punctuationFull = LocalKeyboardPunctuation.current?.full ?: !isAsciiMode
-                    val (leftPunctuation, rightPunctuation) = spacePunctuationKeys(commaOnLeft, periodOnRight,
-                        punctuationFull, english = isAsciiMode || uiState.inputProfile.language.typesLettersDirectly,
-                        japanese = LocalKeyboardPunctuation.current?.japanese == true)
-                    val punctuationCount = (if (commaOnLeft) 1 else 0) + (if (periodOnRight) 1 else 0)
+                    // 空格两侧的符号可以由用户在「按键布局 › 标点键符号」里改写，中英文各一套；没写的照旧推导。
+                    // 设置页保存会走 KeysConfigHelper.loadConfig 递增 cfgVer，键盘随即按新符号重画。
+                    val punctuationContext = LocalContext.current
+                    val customPunctuation = remember(englishBottom, cfgVer) {
+                        com.kingzcheung.xime.settings.PunctuationKeySymbols.load(
+                            punctuationContext, english = englishBottom)
+                    }
+                    // 英文联想开关现在是不是开着（空格左侧放了开关键时，键面要反映它的状态）。
+                    val englishPredictionOn = rememberEnglishPredictionOn()
+                    val (customLeft, customRight) = com.kingzcheung.xime.settings.PunctuationKeySymbols.override(
+                        spacePunctuationKeys(commaOnLeft, periodOnRight, punctuationFull, english = englishBottom,
+                            japanese = LocalKeyboardPunctuation.current?.japanese == true),
+                        customPunctuation)
+                    // A saved symbol must not displace a different key occupying the same slot.
+                    val leftPunctuation = customLeft.takeIf { englishLeft == EnglishLeftPunctuation.COMMA }
+                    val rightPunctuation = customRight.takeUnless { zhuyinAligned }
+                    // 左侧这一格实际被什么占着：标点键，或英文键盘上放过来的联想开关。
+                    val predictionOnLeft = englishLeft == EnglishLeftPunctuation.PREDICTION && bottomPrefs.qwertyCommaKey
+                    val leftOccupied = leftPunctuation != null || predictionOnLeft
+                    val punctuationCount = (if (leftOccupied) 1 else 0) + (if (rightPunctuation != null) 1 else 0)
                     val zhuyinBottomKeyWeight = bottom.punctuation * com.kingzcheung.xime.service.ZhuyinKeys.ALIGNED_BOTTOM_KEY_WEIGHT
                     val bottomSpaceWeight = bottom.space + bottom.punctuation * (1 - punctuationCount) -
                         if (zhuyinAligned) zhuyinBottomKeyWeight * 2 else 0f
@@ -1260,7 +1278,7 @@ fun KeyboardLayout(
                                 backgroundColor = specialKeyBackgroundColor.copy(alpha = 0.5f),
                                 modifier = Modifier.weight(bottom.mode * 2)
                             )
-                            if (commaOnLeft) DummyKeyButton(
+                            if (leftOccupied) DummyKeyButton(
                                 backgroundColor = specialKeyBackgroundColor.copy(alpha = 0.5f),
                                 modifier = Modifier.weight(bottom.punctuation)
                             )
@@ -1282,6 +1300,20 @@ fun KeyboardLayout(
                             }
 
                             if (leftPunctuation != null) PunctuationKey(leftPunctuation, "qwerty-punctuation-key", leftSplit, commaLongPress)
+                            else if (predictionOnLeft) PredictionToggleKey(
+                                enabled = englishPredictionOn,
+                                onToggle = { callbacks.onToggleEnglishPrediction?.invoke() },
+                                backgroundColor = keyBackgroundColor,
+                                textColor = keyTextColor,
+                                specialBackgroundColor = specialKeyBackgroundColor,
+                                specialTextColor = specialKeyTextColor,
+                                modifier = Modifier.weight(bottom.punctuation),
+                                shadowEnabled = shadowEnabled,
+                                shadowElevation = shadowElevation,
+                                shadowShapeRadius = shadowShapeRadius,
+                                onPress = { onKeyPressDown?.invoke("prediction") },
+                                onRelease = { onKeyRelease?.invoke("prediction") },
+                            )
                             else if (commaOnLeft) {
                             // 逗号 — 从配置读取 "'"
                             val k2KeyGesture = KeysConfigHelper.getKeyGesture("'", isAsciiMode)
@@ -1397,8 +1429,9 @@ fun KeyboardLayout(
                         }
 
                         // 分体时空格在中线处分成左右两块，两块都是完整的空格键。
+                        // 左侧占了标点键或英文联想开关时都要算进左半边宽度，否则中缝会偏右压到左侧键。
                         val spaceParts = if (splitKeyboard) SplitKeyboardGeometry.spaceSplit(bottom, bottomSpaceWeight,
-                            bottom.mode * 2f + if (commaOnLeft) bottom.punctuation else 0f).toList()
+                            bottom.mode * 2f + if (leftOccupied) bottom.punctuation else 0f).toList()
                             else listOf(bottomSpaceWeight)
                         spaceParts.forEachIndexed { part, spaceWeight ->
                             if (part > 0) SplitGapSpacer(3, splitGapDp)
@@ -1634,6 +1667,9 @@ fun KeyboardLayout(
                                 shadowShapeRadius = shadowShapeRadius,
                                 // 「回车发送」时长按换行（#169）；按着 !@# 时照旧 Ctrl+回车。
                                 onLongClick = enterLongPressNewline(enterKeyText) { if (!shiftSlideTargets.ctrlEnter()) shiftEnter() },
+                                // 上滑打开剪贴板：回车在底排最右，上滑比去工具栏点快一步。
+                                onSwipeUp = { viewModel.showOverlay(OverlayRoute.Clipboard(0)) },
+                                swipeUpLabel = "剪贴板",
                             )
                         }
                     }

@@ -192,6 +192,16 @@ internal fun QwertySymbolEditor(onBack: () -> Unit, initialTarget: String? = nul
                 // 「Z X C V 设为撤销、剪切、复制、粘贴」12-04 去掉（用户：问的人太多，直接放开自定义）：点开任何键，
                 // 上滑、下滑那一行都能直接选撤销、剪切、复制、粘贴等动作。以前用这个设过的照样存在 letter_swipes 里、照样生效。
                 if (side == null && merged == null) {
+                    // G 键四向移光标（用户 12-02）：左/右移一个字、上/下移一行。四个方向一起填，之后仍可单独改。
+                    val cursorOn = LetterSwipeBindings.hasCursorPreset(swipes)
+                    DropdownMenuItem(
+                        text = { Text(if (cursorOn) "取消 G 键四向移光标" else "G 键四向滑动改为移动光标") },
+                        enabled = loaded, modifier = Modifier.testTag("symbol-g-cursor-preset"), onClick = {
+                            menu = false
+                            if (cursorOn) persist(values, LetterSwipeBindings.withoutCursorPreset(swipes), "G 键已换回原来的滑动动作")
+                            else persist(values, LetterSwipeBindings.withCursorPreset(swipes),
+                                "G 键四向滑动已改为移动光标")
+                        })
                     // 中文才分全角半角；一次把整套设成跟随或固定，单个格子在点键弹出的小框里改。
                     if (!english) {
                         DropdownMenuItem(text = { Text("有两种写法的符号都跟随全角半角") }, enabled = loaded,

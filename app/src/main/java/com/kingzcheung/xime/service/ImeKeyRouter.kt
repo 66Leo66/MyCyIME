@@ -923,7 +923,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         if (current.pendingEnglishText.isEmpty() || !(ui.isAsciiMode || ui.inputProfile.typesLettersDirectly)) return
         if (EmailSuffixes.isSuggestionList(current.associationCandidates)) return
         val updated = current.copy(associationCandidates = emptyList(), englishFirstCompletionPending = false,
-            englishCompletionOff = !SettingsPreferences.isDirectWordCompletionEnabled(service))
+            englishCompletionOff = !EnglishPrediction.completionEnabled(service))
         service.candidateState.value = updated
         requestEnglishCompletions(updated)
     }
@@ -953,12 +953,13 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.ENGLISH_CAPITAL_I_KEY, false)
         val spelling = next.englishCompletionOff && english && pending.length >= 3 && prefs.getBoolean(
             com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences.ENGLISH_TYPO_CORRECTION_KEY, false)
-        if (service.isSecretEditor() || !next.englishReplaceSupported ||
+        if (!EnglishPrediction.isEnabled(service) || service.isSecretEditor() || !next.englishReplaceSupported ||
             (next.englishCompletionOff && !capitalI && !spelling && !EnglishPhrases.isEnabled(service))) {
             englishCompletionPending = null
             val current = service.candidateState.value
             if (current.englishFirstCompletionPending && current.pendingEnglishText == next.pendingEnglishText)
-                service.candidateState.value = current.copy(englishFirstCompletionPending = false)
+                service.candidateState.value = current.copy(
+                    englishFirstCompletionPending = false, associationCandidates = emptyList())
             return
         }
         val session = service.uiState.value.inputSessionId
@@ -990,7 +991,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
      * 查表在后台；查完光标前已不是「词 + 空格」、已经在打别的或候选栏有别的东西时不出。
      */
     private fun canSuggestEnglishNextWord(afterPick: Boolean = false): Boolean {
-        if (!EnglishNextWords.isEnabled(service)) return false
+        if (!EnglishPrediction.isEnabled(service) || !EnglishNextWords.isEnabled(service)) return false
         val ui = service.uiState.value
         val english = ui.isAsciiMode || ui.inputProfile.typesLettersDirectly &&
             ui.inputProfile.language == com.kingzcheung.xime.settings.InputLanguage.ENGLISH
@@ -1017,7 +1018,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 val current = service.candidateState.value
                 if (service.uiState.value.inputSessionId != session || current.pendingEnglishText.isNotEmpty() ||
                     current.isComposing || current.associationCandidates.isNotEmpty() || current.isShowingRecentClipboard) return@withEditor
-                if (pick != null && (!selectedEnglishCompletion.isCurrent(pick) || !canSuggestEnglishNextWord(afterPick = true))) return@withEditor
+                if (!canSuggestEnglishNextWord(afterPick = pick != null) || (pick != null && !selectedEnglishCompletion.isCurrent(pick))) return@withEditor
                 val before = runCatching { service.currentInputConnection?.getTextBeforeCursor(word.length + 1, 0)?.toString() }.getOrNull()
                 if (before != "$word ") return@withEditor
                 if (pick != null && !pick.matchesSpace(session, SelectedEnglishCompletion.caret(service.currentInputConnection), before)) return@withEditor
@@ -1052,7 +1053,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             } else if (!markJoinsWord(mark, language, current.pendingEnglishText)) return@withEditor null
             service.predictionManager.invalidatePendingPredictions()
             val committed = commitEnglishLetter(current, mark, false, service::supportsEnglishCandidateReplace,
-                completionOn = SettingsPreferences.isDirectWordCompletionEnabled(service)) {
+                completionOn = EnglishPrediction.completionEnabled(service)) {
                 service.commitTextAndPredict(it, isPaste = false, allowPrediction = false).accepted
             }
             if (committed != null) {
@@ -2057,7 +2058,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     }
                     val next = commitEnglishLetter(current, key, isShifted || autoCaps,
                         service::supportsEnglishCandidateReplace, afterGlide = afterGlide,
-                        completionOn = SettingsPreferences.isDirectWordCompletionEnabled(service)) {
+                        completionOn = EnglishPrediction.completionEnabled(service)) {
                         val letter = if (fullWidthLetter) fullWidthLetters(it) else it
                         service.commitTextAndPredict(letter, isPaste = false, allowPrediction = false).accepted
                     }

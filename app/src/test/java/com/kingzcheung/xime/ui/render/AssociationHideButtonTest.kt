@@ -21,9 +21,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.test.core.app.ApplicationProvider
@@ -63,8 +61,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * 上屏后的联想不放收起键盘按钮，最右箭头与组词共用展开/返回语义。
- * 设了 CYIME_RENDER_OUT=<目录> 时另出一张各主题的对照图 association-hide.png。
+ * 上屏后的联想不放收起键盘按钮：右侧是「×」关联想（用户 12-02），关掉后同一格才是收起键盘；
+ * 打字候选右侧照旧是展开/返回。设了 CYIME_RENDER_OUT=<目录> 时另出一张各主题的对照图 association-hide.png。
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w900dp-h1400dp-hdpi")
@@ -82,7 +80,8 @@ class AssociationHideButtonTest {
 
     @androidx.compose.runtime.Composable
     private fun Bar(state: CandidateBarState, theme: String = "soft_blue", dark: Boolean = false, glass: Boolean = false,
-                    expanded: Boolean = false, onOpen: () -> Unit = {}, onHide: () -> Unit = {}, onBack: () -> Unit = {}) {
+                    expanded: Boolean = false, onOpen: () -> Unit = {}, onHide: () -> Unit = {}, onBack: () -> Unit = {},
+                    onCancel: () -> Unit = {}) {
         val palette = resolveKeyboardPalette(theme, dark)
         val config = FrostedGlassConfig.defaults(dark, enabled = glass)
         Box(Modifier.width(400.dp).height(44.dp)
@@ -97,7 +96,7 @@ class AssociationHideButtonTest {
                     toolbarActions = toolbarActions(),
                     visuals = CandidateBarVisuals(Color.Transparent, palette.candidateText,
                         if (dark) Color(0xFF3C4043) else Color(0xFFDADCE0), palette.accent, palette.selectedText, dark, palette.key),
-                    callbacks = CandidateBarCallbacks(onCandidateSelect = {}, onCancelInput = {}, onShowMoreCandidates = onOpen,
+                    callbacks = CandidateBarCallbacks(onCandidateSelect = {}, onCancelInput = onCancel, onShowMoreCandidates = onOpen,
                         onClearAssociation = {}, onHideKeyboard = onHide, onBack = onBack, onLogoClick = {}),
                     showPreeditPreview = false,
                     modifier = Modifier.fillMaxWidth(),
@@ -106,13 +105,13 @@ class AssociationHideButtonTest {
         }
     }
 
-    @Test fun composingAndAssociationUseTheSameRightEdgeToExpand() {
+    @Test fun composingExpandsWhileAssociationClosesAtTheSameRightEdge() {
         KeyboardThemes.initFromConfig(ApplicationProvider.getApplicationContext<Context>())
         val actions = mutableListOf<String>()
         rule.setContent {
             Column {
                 Bar(CandidateBarState.Idle)
-                Bar(association, onOpen = { actions += "open-association" }, onHide = { actions += "hide" })
+                Bar(association, onCancel = { actions += "close-association" })
                 Bar(composing, onOpen = { actions += "open-composing" })
             }
         }
@@ -120,11 +119,13 @@ class AssociationHideButtonTest {
         val hides = rule.onAllNodesWithTag("toolbar-hide", useUnmergedTree = true).fetchSemanticsNodes()
         // 只有空闲有；联想和打字候选都没有。
         assertEquals(1, hides.size)
-        val arrows = rule.onAllNodesWithTag("candidate-expansion", useUnmergedTree = true)
-        val (assoc, typing) = arrows.fetchSemanticsNodes().map { it.boundsInRoot }
-        assertEquals(typing.right, assoc.right, 0.5f)
-        arrows[0].performClick(); arrows[1].performClick()
-        assertEquals(listOf("open-association", "open-composing"), actions)
+        // 打字候选右边是展开 ▾；联想态右边是「×」（用户 12-02）。两者在同一右边缘。
+        val expand = rule.onNodeWithTag("candidate-expansion", useUnmergedTree = true).fetchSemanticsNode()
+        val close = rule.onNodeWithTag("candidate-association-close", useUnmergedTree = true).fetchSemanticsNode()
+        assertEquals(expand.boundsInRoot.right, close.boundsInRoot.right, 0.5f)
+        rule.onNodeWithTag("candidate-association-close", useUnmergedTree = true).performClick()
+        rule.onNodeWithTag("candidate-expansion", useUnmergedTree = true).performClick()
+        assertEquals(listOf("close-association", "open-composing"), actions)
     }
 
     @Test fun expandedAssociationShowsOnlyTheBackButton() {
@@ -137,7 +138,7 @@ class AssociationHideButtonTest {
         assertEquals(1, backed)
     }
 
-    @Test fun keyboardOpensPredictionsAndCommitsTheTappedWordWithoutPagingTheEngine() {
+    @Test fun keyboardCommitsTheTappedPredictionWithoutPagingTheEngine() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         KeysConfigHelper.loadConfig(app)
         KeyboardThemes.initFromConfig(app)
@@ -160,32 +161,21 @@ class AssociationHideButtonTest {
                 modifier = Modifier.width(400.dp).height(284.dp).testTag("feedback-keyboard"),
                 candidateState = snapshot, inputSessionManagedByHost = true)
         }
-        for (word in words.drop(1)) {
-            rule.onNodeWithTag("candidate-expansion").performClick()
-            rule.onNodeWithTag("expanded-candidates").assertExists()
-            rule.onNodeWithTag("expanded-filter-key").assertDoesNotExist()
-            if (word == words[1]) saveWindow("association-expanded.png", "feedback-keyboard")
-            rule.onNodeWithText(word).performClick()
-            rule.onNodeWithTag("expanded-candidates").assertDoesNotExist()
+        // 联想态右边是「×」关联想（用户 12-02），没有展开候选；联想词直接在栏里点。
+        rule.onNodeWithTag("candidate-expansion").assertDoesNotExist()
+        rule.onNodeWithTag("candidate-association-close", useUnmergedTree = true).assertExists()
+        for (index in words.indices.drop(1)) {
+            rule.onNodeWithTag("bar-association:$index", useUnmergedTree = true).performClick()
         }
         assertEquals(words.drop(1), committed)
         assertEquals(0, engineRequests)
-        // An async prediction replaces the row between pointer-down and selection.
-        rule.onNodeWithTag("candidate-expansion").performClick()
-        rule.onNodeWithText("上午").performTouchInput { down(center) }
-        rule.runOnIdle {
-            snapshot.value = CandidateState(associationCandidates = listOf("明天", "下午", "出发"))
-        }
-        rule.onNodeWithText("下午").performTouchInput { up() }
-        assertEquals(words.drop(1), committed)
-        rule.onNodeWithText("下午").performClick()
-        assertEquals("下午", committed.last())
         rule.runOnIdle { snapshot.value = CandidateState(associationCandidates = listOf("唯一")) }
         rule.onNodeWithTag("candidate-expansion").assertDoesNotExist()
         rule.runOnIdle {
             snapshot.value = CandidateState(pendingEnglishText = "He", associationCandidates = listOf("Hello", "Help"))
         }
         rule.onNodeWithTag("candidate-expansion").assertDoesNotExist()
+        // 打字候选照旧能展开：展开时才向引擎要全量。
         rule.runOnIdle {
             snapshot.value = CandidateState(inputText = "ming", candidates = listOf("明天", "明"),
                 isComposing = true, hasNextPage = true)

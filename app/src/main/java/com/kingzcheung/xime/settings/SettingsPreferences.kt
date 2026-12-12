@@ -144,6 +144,12 @@ object SettingsPreferences {
     const val KEY_SMART_PREDICTION_ENABLED = "smart_prediction_enabled"
     const val KEY_CHINESE_PREDICTION = "chinese_prediction_enabled"
     const val KEY_DIRECT_COMPLETION = "direct_word_completion_enabled"
+    /**
+     * 英文联想（默认开）：英文状态下打字补全和「英文下一词」都由它管。
+     * 英文键盘空格左侧可以放一个开关键直接切它（见 EnglishLeftPunctuation）；关掉后英文状态不出任何候选，
+     * 候选栏换成工具栏。
+     */
+    const val KEY_ENGLISH_PREDICTION_ENABLED = "english_prediction_enabled"
     private const val KEY_SPACE_COMMIT_ASSOCIATION = "space_commit_association"
     internal const val KEY_ASSOCIATION_SINGLE_MODE = "association_single_mode"
     /** 已删的「滑动清空时跳过联想」，只留着给 isDeleteSkipsAssociation 迁移旧值。 */
@@ -1246,7 +1252,16 @@ object SettingsPreferences {
     fun setDirectWordCompletionEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_DIRECT_COMPLETION, enabled).apply()
     }
-    
+
+    /** 英文联想单独开关（默认开）。只对英文/字母语言生效，中文联想看 [isSmartPredictionEnabled]。 */
+    fun isEnglishPredictionEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_ENGLISH_PREDICTION_ENABLED, true)
+    }
+
+    fun setEnglishPredictionEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_ENGLISH_PREDICTION_ENABLED, enabled).apply()
+    }
+
     
     
     /** 空格上屏联想候选：有联想候选时按空格键直接上屏第一个联想词（而非空格字符） */

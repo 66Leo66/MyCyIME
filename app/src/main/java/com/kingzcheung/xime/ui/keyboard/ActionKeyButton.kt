@@ -35,11 +35,29 @@ fun ActionKeyButton(
     shadowShapeRadius: Dp = 8.dp,
     /** 长按做的事；为空时长按照旧算点一下。 */
     onLongClick: (() -> Unit)? = null,
+    /** 上滑做的事（如回车键上滑打开剪贴板）；为空时这个键不上滑，行为和以前一样。 */
+    onSwipeUp: (() -> Unit)? = null,
+    /** 上滑时键上渐渐写出的提示字（如「剪贴板」）。[onSwipeUp] 为空时不画。 */
+    swipeUpLabel: String? = null,
 ) {
     val icon = actionKeyIcon(text)
     val enter = if (text == "删除") LocalFunctionKeyColors.current else LocalEnterKeyColors.current
+    val fill = enter?.background ?: backgroundColor
+    val tint = enter?.foreground ?: textColor
+    // 有上滑动作时换支持滑动的键帽；没有时仍用原来的（少一层手势检测）。
+    if (onSwipeUp != null) {
+        SwipeableIconKeyButton(icon = rememberVectorPainter(icon), onClick = onClick,
+            backgroundColor = fill, iconColor = tint, modifier = modifier,
+            onPress = onPress, onRelease = onRelease,
+            swipeUpLabel = swipeUpLabel, onSwipeUp = onSwipeUp,
+            shadowEnabled = shadowEnabled, shadowElevation = shadowElevation,
+            shadowShapeRadius = shadowShapeRadius,
+            gapLight = if (text == "删除") GapLightKind.PULL else GapLightKind.SWEEP,
+            onLongClick = onLongClick)
+        return
+    }
     IconKeyButton(icon = rememberVectorPainter(icon), onClick = onClick,
-        backgroundColor = enter?.background ?: backgroundColor, iconColor = enter?.foreground ?: textColor, modifier = modifier,
+        backgroundColor = fill, iconColor = tint, modifier = modifier,
         onPress = onPress, onRelease = onRelease, contentDescription = text,
         shadowEnabled = shadowEnabled, shadowElevation = shadowElevation,
         shadowShapeRadius = shadowShapeRadius,

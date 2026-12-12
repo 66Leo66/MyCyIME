@@ -5297,3 +5297,23 @@ CyIME 隐私策略	CyIME Privacy Policy
 已识别为「跨端备份（JSON）」，请选择要合并的项	Recognized as "Cross-device backup (JSON)"; choose items to merge
 所选文件是「自定义按键备份」（.cyime-keys.json），请使用下方「自定义按键备份 → 导入按键」恢复	Selected file is a "Custom key backup" (.cyime-keys.json); use "Custom key backup → Import keys" below
 所选文件是「跨端备份（JSON）」，请使用下方「跨端备份（JSON） → 导入 JSON」恢复	Selected file is a "Cross-device backup (JSON)"; use "Cross-device backup (JSON) → Import JSON" below
+英文联想	English predictions
+关掉后英文状态不显示任何候选，候选栏换成工具栏	When off, no candidates appear in English and the candidate bar shows the toolbar instead
+英文键盘左键	Left key on the English keyboard
+空格左侧那一格。中文键盘不受影响。	The slot left of Space. The Chinese keyboard is unaffected.
+逗号键	Comma key
+联想开关	Prediction toggle
+和现在一样，左侧是逗号键	Same as now: a comma key on the left
+切换英文联想；关掉后英文状态不显示候选，候选栏换成工具栏	Toggles English predictions; when off, no candidates appear and the candidate bar shows the toolbar
+空格向左加宽，左侧不放键	Space grows to the left and no key is placed there
+标点键符号	Punctuation key symbols
+改空格两侧两个键的主符号和上滑符号，中文、英文各一套	Change the main and swipe-up symbols of the two keys beside Space, separately for Chinese and English
+点空格两侧的键修改：主符号是点一下上屏的，上滑符号是往上滑上屏的。留空用默认。	Tap a key beside Space to edit it: the main symbol is typed on tap, the swipe-up symbol on a swipe up. Leave blank to use the default.
+中文恢复默认？	Restore Chinese defaults?
+英文恢复默认？	Restore English defaults?
+空格两侧的符号会回到按全角/半角自动推导的默认值。	The symbols beside Space go back to the values derived from the full/half-width setting.
+主符号（点一下上屏）	Main symbol (typed on tap)
+上滑符号（上滑上屏）	Swipe-up symbol (typed on swipe up)
+不放符号	No symbol
+留空就用默认符号；最多 {0} 个字符。	Leave blank to keep the default; at most {0} characters.
+中文两个键默认按全角/半角自动换写法；只写了主符号或上滑符号时，另一格仍用默认。	The two Chinese keys follow the full/half-width setting by default; if you only set one field, the other keeps its default.

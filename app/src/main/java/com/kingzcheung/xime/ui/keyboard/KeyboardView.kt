@@ -2358,6 +2358,8 @@ fun KeyboardView(
                             }, gi)
                     }.let { entries ->
                         // Exclude only the exact rendered prefix; preserve native selection indices.
+                        // 展开时候选栏不放候选（见 CandidateBar），visibleBarCandidates 为空，这里就是全部候选；
+                        // 留着这个调用是为了「滑到头接上展开列表」那条路（栏里仍有候选时）不多排一遍。
                         remainingCandidates(entries, visibleBarCandidates)
                     }
                 }

@@ -64,7 +64,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class CustomLayoutActivity : ComponentActivity() {
-    companion object { const val EXTRA_LANGUAGE = "layout_menu_language" }
+    companion object {
+        const val EXTRA_LANGUAGE = "layout_menu_language"
+        /** 直接打开「标点键符号」页（空格两侧两个键的主符号/上滑符号）。 */
+        const val EXTRA_EDIT_PUNCTUATION_SYMBOLS = "edit_punctuation_symbols"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +95,11 @@ class CustomLayoutActivity : ComponentActivity() {
             // Match MainActivity and the IME: do not fall back to the YAML dark-theme ID.
             XimeTheme(darkTheme = dark, themeId = themeId) {
                 Surface(Modifier.fillMaxSize()) { com.kingzcheung.xime.ui.settings.SettingsWidthLimit {
+                    // 「标点键符号」是独立页，和自定义布局无关，先判它。
+                    if (intent.getBooleanExtra(EXTRA_EDIT_PUNCTUATION_SYMBOLS, false)) {
+                        com.kingzcheung.xime.ui.settings.PunctuationSymbolEditor(onBack = { finish() })
+                        return@SettingsWidthLimit
+                    }
                     CustomLayoutManager(themeId, dark,
                         initialLanguage = intent.getStringExtra(EXTRA_LANGUAGE)?.let(InputLanguage::fromId),
                         editSymbols = intent.getBooleanExtra("edit_symbols", false),

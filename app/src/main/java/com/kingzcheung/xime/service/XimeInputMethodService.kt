@@ -1424,15 +1424,17 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                     onPredictionSettingChanged()
                     keyRouter.refreshDirectWordCompletion()
                 }
+                SettingsPreferences.KEY_ENGLISH_PREDICTION_ENABLED -> onEnglishPredictionSettingChanged()
                 SettingsPreferences.KEY_CLIPBOARD_SYNC_ENABLED -> updateClipboardSync()
                 SettingsPreferences.KEY_CLIPBOARD_SYNC_PLUGIN_ID -> {
                     stopClipboardSync()
                     updateClipboardSync()
                 }
-                // 拉取间隔在建同步时定下，改了就重建；电脑同步不用这两个设置，不必重连。
+                // 拉取间隔在建同步时定下，改了就重建；内置同步服务不用这两个设置，不必重连。
                 SettingsPreferences.KEY_CLIPBOARD_SYNC_PULL_INTERVAL_S, SettingsPreferences.KEY_CLIPBOARD_SYNC_KEEP_PULLING -> {
                     if (clipboardSyncBridge != null &&
-                        clipboardSyncBridge?.pluginId != com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID) {
+                        clipboardSyncBridge?.pluginId != com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID &&
+                        clipboardSyncBridge?.pluginId != com.kingzcheung.xime.clipboard.sync.WeTypeDevices.ID) {
                         stopClipboardSync()
                         updateClipboardSync()
                     }
@@ -1451,6 +1453,22 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             }
         } else {
             com.kingzcheung.xime.association.AssociationManager.release()
+        }
+    }
+
+    /**
+     * 英文联想开关变了：作废在途的补全请求，清掉候选栏里已经显示的英文候选。
+     * 关掉时这一步让候选栏立刻回到工具栏（见 [com.kingzcheung.xime.service.EnglishPrediction]）；
+     * 重新打开时按当前输入和单词补全设置刷新。
+     */
+    private fun onEnglishPredictionSettingChanged() {
+        val ui = uiState.value
+        if (!ui.isAsciiMode && !ui.inputProfile.typesLettersDirectly) return
+        keyRouter.refreshDirectWordCompletion()
+        val current = candidateState.value
+        if (!EnglishPrediction.isEnabled(this) && current.pendingEnglishText.isEmpty() &&
+            !current.isComposing && !current.isShowingRecentClipboard) {
+            candidateState.value = current.copy(associationCandidates = emptyList())
         }
     }
     
@@ -1503,14 +1521,8 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             runCatching { FileLogger.w("InputInventory", InputInventory.describe(this@XimeInputMethodService)) }
         }
         // 安装包不是作者签名的就提示一次（每个进程一次）；读签名放后台，不拖慢键盘启动。
-        serviceScope.launch {
-            val integrity = withContext(Dispatchers.IO) {
-                com.kingzcheung.xime.security.InstallIntegrity.check(this@XimeInputMethodService)
-            }
-            if (integrity == com.kingzcheung.xime.security.InstallIntegrity.Result.FOREIGN) {
-                Toast.makeText(this@XimeInputMethodService, "CyIME 不是官方安装包，可能被人改过，请从官方下载页重装", Toast.LENGTH_LONG).show()
-            }
-        }
+        // 2026-12-02 用户要求去掉这个 toast：自建包用的不是作者密钥，每次启用输入法都弹一次。
+        // InstallIntegrity 的检测和单测都留着，要在别处用直接调。
         // 允许 IME 窗口绘制到摄像头挖孔/刘海区域（横屏时背景覆盖全屏）
         window.window?.attributes?.layoutInDisplayCutoutMode =
             android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -1851,12 +1863,13 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             val preferredId = SettingsPreferences.getClipboardSyncPluginId(this)
             val selected = enabled.firstOrNull { it.first == preferredId } ?: enabled.first()
             val nativeWindows = selected.first == com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID
+            val nativeWeType = selected.first == com.kingzcheung.xime.clipboard.sync.WeTypeDevices.ID
             val nativeWebDav = selected.first == com.kingzcheung.xime.webdav.WebDav.ID
-            // 能力声明校验：未声明同步协议的插件不启动（manifest.capabilities.clipboard_sync.protocols）；内置的两种不用声明。
+            // 能力声明校验：未声明同步协议的插件不启动（manifest.capabilities.clipboard_sync.protocols）；内置服务不用声明。
             val syncCapabilities = ExtensionManager.getAllInstalledPlugins()
                 .firstOrNull { it.id == selected.first }
                 ?.capabilities?.clipboardSync
-            if (!nativeWindows && !nativeWebDav && syncCapabilities?.protocols.isNullOrEmpty()) {
+            if (!nativeWindows && !nativeWebDav && !nativeWeType && syncCapabilities?.protocols.isNullOrEmpty()) {
                 FileLogger.w(TAG, "Clipboard sync plugin ${selected.first} 未声明同步协议，拒绝启动")
                 return
             }
@@ -1866,9 +1879,18 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 clipboardManager,
                 plugin,
                 pluginId = selected.first,
-                foregroundPollIntervalMs = if (nativeWindows) 2000 else syncCapabilities?.foregroundPollIntervalMs ?: 0,
-                maxTextBytes = if (nativeWindows) 65536 else if (nativeWebDav) com.kingzcheung.xime.webdav.WebDavClipboardTransport.MAX_TEXT_BYTES
-                    else syncCapabilities?.maxTextBytes ?: 0,
+                foregroundPollIntervalMs = when {
+                    nativeWindows -> 2000
+                    // WeType 优先使用 WebSocket 实时推送（此时完全不轮询）；仅 WS 断连降级时每 15 秒低频拉取。
+                    nativeWeType -> 15_000
+                    else -> syncCapabilities?.foregroundPollIntervalMs ?: 0
+                },
+                maxTextBytes = when {
+                    nativeWindows -> 65536
+                    nativeWebDav -> com.kingzcheung.xime.webdav.WebDavClipboardTransport.MAX_TEXT_BYTES
+                    nativeWeType -> com.kingzcheung.xime.clipboard.sync.wetype.WeTypeProtocol.MAX_TEXT_BYTES
+                    else -> syncCapabilities?.maxTextBytes ?: 0
+                },
                 pullIntervalMs = SettingsPreferences.getClipboardSyncPullIntervalS(this) * 1_000L,
                 keepPulling = SettingsPreferences.isClipboardSyncKeepPulling(this),
             )
@@ -4814,7 +4836,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             clipboardManager.refreshClipboard()
             // 「候选栏显示刚复制的内容」关掉时只剩验证码，图片也不冒出来。
             val showCopied = com.kingzcheung.xime.clipboard.clipboardShowsInCandidateBar(this)
-            recentClipboardItemsState.value = clipboardManager.getRecentItems(30, includeCopied = showCopied)
+            recentClipboardItemsState.value = clipboardManager.getRecentItems(30, includeCopied = showCopied).take(1)
             val recentImage = clipboardManager.images.preview.value?.takeIf { showCopied && it.timestamp >= (recentClipboardItemsState.value.maxOfOrNull { item -> item.timestamp } ?: 0) }
             // 将最近剪切板内容显示在候选栏。没有可显示的就不标成「在显示剪贴板」：以前一律标上，
             // 回到输入框（微信退出聊天再进来）第一下退格只去收起这个看不见的剪贴板，不删字（用户 11-01）。
@@ -4850,7 +4872,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private suspend fun collectClipboardSuggestions() {
         combine(clipboardManager.clipboardItems, clipboardManager.verificationCode, clipboardManager.images.preview) { _, _, _ -> Unit }.collect {
             val showCopied = com.kingzcheung.xime.clipboard.clipboardShowsInCandidateBar(this@XimeInputMethodService)
-            val items = clipboardManager.getRecentItems(30, includeCopied = showCopied)
+            val items = clipboardManager.getRecentItems(30, includeCopied = showCopied).take(1)
             if (!canShowClipboardSuggestions(candidateState.value.isComposing,
                     candidateState.value.pendingEnglishText, inputCommands.hasPendingCommands)) return@collect
             val image = clipboardManager.images.preview.value?.takeIf { showCopied && it.timestamp >= (items.maxOfOrNull { item -> item.timestamp } ?: 0) }

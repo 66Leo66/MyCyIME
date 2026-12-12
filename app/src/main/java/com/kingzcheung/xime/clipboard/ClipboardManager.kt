@@ -65,9 +65,11 @@ class ClipboardManager private constructor(private val context: Context) {
         private const val KEY_CLIPBOARD_ITEMS = "clipboard_items"
         private const val KEY_QUICK_SEND_ITEMS = "quick_send_items"
         private const val KEY_HISTORY_DEDUPED = "history_deduped_v1"
-        private const val INTERNAL_IMAGE_CLIP_LABEL = "cyime_image"
+        internal const val INTERNAL_IMAGE_CLIP_LABEL = "cyime_image"
         /** Label of text written by clipboard sync, so history files it as received from another device. */
         internal const val RECEIVED_CLIP_LABEL = "cyime_received"
+        /** Label of image written by clipboard sync, so it keeps its preview and does not re-sync. */
+        internal const val RECEIVED_IMAGE_CLIP_LABEL = "cyime_received_image"
         /** 短信验证码只用一次：自动复制 10 分钟后从系统剪贴板删掉。 */
         internal const val SMS_CODE_LIFETIME_MS = 10 * 60_000L
         /** 默认（「退格不删建议条」关着）：候选栏提示验证码 3 分钟，和以前一样。 */
@@ -226,6 +228,7 @@ class ClipboardManager private constructor(private val context: Context) {
                 // 手动无痕挡下的一次新复制（不是密码、不是本来就私密的那条）：第一次提示为什么没记进来。
                 val incognitoCopy = manualIncognito && !sensitive && clipKey !in privateClips &&
                     clipData.description.label != INTERNAL_IMAGE_CLIP_LABEL &&
+                    clipData.description.label != RECEIVED_IMAGE_CLIP_LABEL &&
                     clipData.description.label != VerificationCodeSmsReceiver.CLIP_LABEL &&
                     clipData.description.label != RECEIVED_CLIP_LABEL
                 // A clip copied in a password field (or incognito) stays private: re-reading it within
@@ -246,6 +249,10 @@ class ClipboardManager private constructor(private val context: Context) {
                 val imageSource = imageSources.firstOrNull()
                 if (imageSource != null) {
                     lastReadClipTimestamp = clipData.description.timestamp
+                    if (clipData.description.label == RECEIVED_IMAGE_CLIP_LABEL) {
+                        // Already stored in history and offered in preview by ClipboardImages.receiveSyncedImage.
+                        return
+                    }
                     // 图片粘贴失败时写入系统剪贴板是兼容回退，不是用户新复制。
                     // Pictures copied as passwords are never kept, switch or not.
                     if (private || secret || clipData.description.label == INTERNAL_IMAGE_CLIP_LABEL) {
@@ -1107,6 +1114,11 @@ class ClipboardManager private constructor(private val context: Context) {
 
     fun copyImageUriToSystemClipboard(image: ClipboardImage) {
         androidClipboardManager.setPrimaryClip(ClipData(INTERNAL_IMAGE_CLIP_LABEL, arrayOf(image.mimeType), ClipData.Item(Uri.parse(image.uri))))
+    }
+
+    /** Image arriving from a paired sync device: places its FileProvider URI on system clipboard without triggering re-capture or re-sync. */
+    fun copyReceivedImageToSystemClipboard(image: ClipboardImage) {
+        androidClipboardManager.setPrimaryClip(ClipData(RECEIVED_IMAGE_CLIP_LABEL, arrayOf(image.mimeType), ClipData.Item(Uri.parse(image.uri))))
     }
 
     fun getCurrentClipboardText(): String? {

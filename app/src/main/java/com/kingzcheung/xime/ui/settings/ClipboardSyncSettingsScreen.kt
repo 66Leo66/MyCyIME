@@ -76,6 +76,7 @@ fun ClipboardSyncSettingsContent(
     var selectionError by remember { mutableStateOf<String?>(null) }
     val pluginInstances by PluginManager.pluginInstancesFlow.collectAsState()
     val windowsPeer by com.kingzcheung.xime.clipboard.sync.WindowsDevices.paired.collectAsState()
+    val wetypePaired by com.kingzcheung.xime.clipboard.sync.WeTypeDevices.paired.collectAsState()
     DisposableEffect(context) {
         val prefs = SettingsPreferences.getPrefsPublic(context)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -87,7 +88,7 @@ fun ClipboardSyncSettingsContent(
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    LaunchedEffect(pluginInstances, windowsPeer) {
+    LaunchedEffect(pluginInstances, windowsPeer, wetypePaired) {
         enabled = SettingsPreferences.isClipboardSyncEnabled(context)
         installedPlugins = ExtensionManager.getAllInstalledPlugins()
         val available = ExtensionManager.getEnabledClipboardSyncPlugins(context)
@@ -133,6 +134,7 @@ fun ClipboardSyncSettingsContent(
         ) {
             WindowsDevicesPanel()
             ClipboardRelayPanel(onOpenWebDav = onOpenWebDav)
+            WeTypeDevicesPanel()
             androidx.compose.material3.TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起手动连接与其他服务" else "备用：手动连接与其他服务") }
             if (advanced) {
             Text("连电脑、手机或平板，用上面的「扫码连接」。",
@@ -174,7 +176,9 @@ fun ClipboardSyncSettingsContent(
                     selectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             })
-            activePlugin?.takeUnless { it.first == com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID }?.let { selected ->
+            val isBuiltinSync = activePlugin?.first == com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID ||
+                activePlugin?.first == com.kingzcheung.xime.clipboard.sync.WeTypeDevices.ID
+            activePlugin?.takeUnless { isBuiltinSync }?.let { selected ->
                 PluginConfigFormScreen(
                     pluginId = selected.first,
                     plugin = selected.second,
@@ -193,7 +197,7 @@ fun ClipboardSyncSettingsContent(
                 )
             })
             Button(onClick = onNavigateToPlugins) { Text("管理其他同步服务") }
-            if (activePlugin != null && activePlugin?.first != com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID) SettingsSection(title = "同步开关", content = {
+            if (activePlugin != null && !isBuiltinSync) SettingsSection(title = "同步开关", content = {
                 SettingsToggleItem(
                     icon = Icons.TwoTone.Sync,
                     title = "启用所选服务",
@@ -209,7 +213,7 @@ fun ClipboardSyncSettingsContent(
                     }
                 )
             })
-            if (activePlugin != null && activePlugin?.first != com.kingzcheung.xime.clipboard.sync.WindowsDevices.ID) ClipboardPullIntervalSetting()
+            if (activePlugin != null && !isBuiltinSync) ClipboardPullIntervalSetting()
             }
             // 用户 11-15：验证码、敏感内容、导出导入挪到「剪贴板」页，这页只管同步。
         }

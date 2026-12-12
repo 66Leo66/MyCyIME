@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.twotone.SwapHoriz
+import androidx.compose.material.icons.twotone.Edit
 import androidx.compose.material.icons.twotone.OpenWith
 import androidx.compose.material.icons.twotone.SpaceBar
 import androidx.compose.material.icons.twotone.ContentCut
@@ -155,6 +156,13 @@ internal fun LayoutInputSettingsContent(category: LayoutInputCategory, onBack: (
                     SettingsToggleItem(Icons.TwoTone.SpaceBar, "空格右侧句号键", "开启后空格让出一个键宽。",
                         checked = settings.qwertyPeriodKey, onCheckedChange = {
                             settings = settings.copy(qwertyPeriodKey = it); settings.save(context)
+                        })
+                    SettingsItem(Icons.TwoTone.Edit, "标点键符号",
+                        "改空格两侧两个键的主符号和上滑符号，中文、英文各一套", showArrow = true,
+                        onClick = {
+                            context.startActivity(android.content.Intent(context,
+                                com.kingzcheung.xime.CustomLayoutActivity::class.java)
+                                .putExtra(com.kingzcheung.xime.CustomLayoutActivity.EXTRA_EDIT_PUNCTUATION_SYMBOLS, true))
                         })
                     HorizontalDivider()
                     SettingsToggleItem(Icons.TwoTone.SpaceBar, "123 和 !@# 对调",

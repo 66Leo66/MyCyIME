@@ -267,6 +267,7 @@ class PredictionManager(
 
     suspend fun getDirectWordSuggestions(text: String, englishOptions: Boolean, limit: Int = MAX_ASSOCIATION_COUNT): List<String> {
         return try {
+            if (!EnglishPrediction.isEnabled(context)) return emptyList()
             val language = completionLanguage()
             val letters = com.kingzcheung.xime.settings.LetterLanguage.of(language)
             val complete = SettingsPreferences.isDirectWordCompletionEnabled(context)

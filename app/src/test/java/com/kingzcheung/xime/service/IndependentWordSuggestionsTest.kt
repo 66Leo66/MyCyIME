@@ -23,6 +23,25 @@ class IndependentWordSuggestionsTest {
         AssociationManager.release()
     }
 
+    @Test fun keyboardToggleKeepsIndependentCompletionAndChinesePreferences() = runBlocking<Unit> {
+        prefs.edit().clear().commit()
+        SettingsPreferences.setSmartPredictionEnabled(app, false)
+        SettingsPreferences.setDirectWordCompletionEnabled(app, true)
+        prefs.edit().putBoolean(EnglishNextWords.PREF_KEY, true).commit()
+        assertTrue(EnglishPrediction.completionEnabled(app))
+        SettingsPreferences.setEnglishPredictionEnabled(app, false)
+        assertFalse(EnglishPrediction.completionEnabled(app))
+        assertTrue(PredictionManager(app, this, {}).getEnglishAssociations("hel").isEmpty())
+        assertTrue(SettingsPreferences.isDirectWordCompletionEnabled(app))
+        assertTrue(EnglishNextWords.isEnabled(app))
+        SettingsPreferences.setEnglishPredictionEnabled(app, true)
+        assertTrue(EnglishPrediction.completionEnabled(app))
+        assertFalse(SettingsPreferences.isSmartPredictionEnabled(app))
+        SettingsPreferences.setDirectWordCompletionEnabled(app, false)
+        assertFalse(EnglishPrediction.completionEnabled(app))
+        assertTrue(EnglishPrediction.isEnabled(app))
+    }
+
     @Test fun inheritsLegacyChoicesUntilEachSettingChanges() {
         for (old in listOf(null, false, true)) {
             prefs.edit().clear().commit()

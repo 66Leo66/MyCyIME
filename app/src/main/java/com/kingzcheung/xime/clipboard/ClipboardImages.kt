@@ -348,6 +348,62 @@ class ClipboardImages internal constructor(
         }
     }
 
+    /**
+     * Saves an image received from a paired sync peer into clipboard history, shows the candidate-bar
+     * paste preview, and returns the cached [ClipboardImage] with a FileProvider URI.
+     */
+    suspend fun receiveSyncedImage(
+        bytes: ByteArray,
+        mimeType: String,
+        sha256: String,
+        label: String = "同步图片",
+    ): ClipboardImage = withContext(Dispatchers.IO) {
+        require(bytes.isNotEmpty() && bytes.size.toLong() <= MAX_BYTES) { "Invalid synced image size" }
+        val mime = mimeType.takeIf { it.startsWith("image/") } ?: "image/png"
+        val now = System.currentTimeMillis()
+        mutex.withLock {
+            findSameContent(sha256, bytes.size.toLong())?.let { same ->
+                hidden = hidden - same.uri
+                prefs.edit().putStringSet("hidden_images", hidden).apply()
+                val reused = same.copy(timestamp = now, label = label, sha256 = sha256)
+                history = retainHistory(listOf(reused) + history.filterNot { it.uri == same.uri })
+                previewState.beginCopy(reused.uri, now)?.let { key ->
+                    previewState.prepared(key, reused, System.currentTimeMillis())
+                }
+                save()
+                publish()
+                return@withLock reused
+            }
+            directory.mkdirs()
+            val extension = when (mime) {
+                "image/jpeg" -> "jpg"
+                "image/gif" -> "gif"
+                "image/webp" -> "webp"
+                "image/heic" -> "heic"
+                "image/avif" -> "avif"
+                else -> "png"
+            }
+            val file = File(directory, "${UUID.randomUUID()}.$extension")
+            try {
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
+                val saved = ClipboardImage(uri = uri, mimeType = mime, timestamp = now, label = label, sha256 = sha256)
+                history = retainHistory(listOf(saved) + history)
+                reclaimUnreferenced()
+                evictOverBudget(keep = setOf(file.name))
+                previewState.beginCopy(saved.uri, now)?.let { key ->
+                    previewState.prepared(key, saved, System.currentTimeMillis())
+                }
+                save()
+                publish()
+                saved
+            } catch (error: Exception) {
+                file.delete()
+                throw error
+            }
+        }
+    }
+
     private fun cachedFile(image: ClipboardImage): File? =
         Uri.parse(image.uri).lastPathSegment?.let { File(directory, it) }
 

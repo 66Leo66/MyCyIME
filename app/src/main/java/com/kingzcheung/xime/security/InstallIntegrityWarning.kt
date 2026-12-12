@@ -15,7 +15,12 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 设置每次打开时，装的不是作者签名的包就弹这一框；点哪个按钮都只关这一次。 */
+/**
+ * 设置每次打开时，装的不是作者签名的包就弹这一框；点哪个按钮都只关这一次。
+ *
+ * 2026-12-02 用户要求去掉这个提示，MainActivity 里已不再调用（自建包不是作者密钥，每次都弹）。
+ * 框本身留着：文案和按钮都在，想恢复就在 MainActivity 调一次；[InstallIntegrity] 的检测和单测也都还在。
+ */
 @Composable
 fun InstallIntegrityWarning() {
     val context = LocalContext.current.applicationContext

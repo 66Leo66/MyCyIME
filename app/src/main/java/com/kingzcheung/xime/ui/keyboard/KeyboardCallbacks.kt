@@ -62,6 +62,8 @@ data class KeyboardCallbacks(
     val onPageUp: (() -> Unit)? = null,
     val onCursorMove: ((Int) -> Unit)? = null,
     val onCursorMoveVertical: ((Int) -> Unit)? = null,
+    /** 英文键盘空格左侧的联想开关键：切一次英文联想（见 EnglishLeftPunctuation.PREDICTION）。 */
+    val onToggleEnglishPrediction: (() -> Unit)? = null,
     val onGestureAction: ((GestureAction, String) -> Unit)? = null,
     val onUpdateToolbarButtons: ((List<String>) -> Unit)? = null,
     /** 工具栏与菜单同时更新：排列编辑器跨区拖动后一次保存。 */

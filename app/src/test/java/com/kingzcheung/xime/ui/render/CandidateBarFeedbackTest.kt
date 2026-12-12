@@ -134,7 +134,7 @@ class CandidateBarFeedbackTest {
         var clicks = 0
         rule.setContent { Bar(association, onCancel = { clicks++ }) }
         val root = rule.activity.window.decorView
-        for (tag in listOf("association-cancel-cross", "candidate-expansion")) {
+        for (tag in listOf("association-cancel-cross", "candidate-association-close")) {
             val node = rule.onNodeWithTag(tag, useUnmergedTree = true)
             val rect = node.fetchSemanticsNode().boundsInWindow
             fun image(phase: String): Bitmap = rule.runOnIdle {
@@ -189,20 +189,24 @@ class CandidateBarFeedbackTest {
         }
     }
 
-    @Test fun associationShowsCloseOnTheLeftAndExpandOnTheRight() {
+    @Test fun associationShowsCloseOnTheLeftAndCloseCrossOnTheRight() {
         var cancelled = 0
         rule.setContent { Bar(association, onCancel = { cancelled++ }) }
         rule.waitForIdle()
-        // 联想：默认左边和打字时一样是「<」（关闭联想），最右一个展开；没有 ⊗，也没有收起键盘。
+        // 联想（用户 12-02 定）：左边「<」关联想，最右是「×」也关联想；
+        // 点掉之后回到空闲，同一格才变成收起键盘。联想词没有「展开候选」这回事。
+        // 两个键读屏说明不同（左边「关闭联想」，右边「关闭联想并收起键盘」），免得读屏念出两个一样的。
         assertEquals(1, count("关闭联想"))
+        assertEquals(1, count("关闭联想并收起键盘"))
         assertEquals(1, countTag("association-cancel"))
         assertEquals(0, countTag("association-cancel-cross"))
         assertEquals(0, count("取消输入"))
         assertEquals(0, countTag("toolbar-hide"))
-        assertEquals(1, countTag("candidate-expansion"))
+        assertEquals(0, countTag("candidate-expansion"))
+        assertEquals(1, countTag("candidate-association-close"))
         val first = bounds("bar-association:0")
         assertTrue("「<」在第一个联想词左边", cancelBounds("关闭联想").right <= first.left + 0.5f)
-        assertTrue("展开在联想词右边", bounds("candidate-expansion").left >= first.right - 0.5f)
+        assertTrue("「×」在联想词右边", bounds("candidate-association-close").left >= first.right - 0.5f)
         rule.onNodeWithContentDescription("关闭联想", useUnmergedTree = true).performClick()
         assertEquals(1, cancelled)
     }
@@ -233,8 +237,11 @@ class CandidateBarFeedbackTest {
         rule.runOnIdle { state.value = association }
         rule.waitForIdle()
         assertEquals(1, count("关闭联想"))
-        assertEquals(typing.right, bounds("candidate-expansion").right, 0.5f)
-        assertEquals(typing.left, bounds("candidate-expansion").left, 0.5f)
+        // 联想态最右是「×」关联想（用户 12-02），位置就在打字时展开键那一格。
+        assertEquals(0, countTag("candidate-expansion"))
+        val assocClose = bounds("candidate-association-close")
+        assertEquals("「×」和打字时的展开键同右缘", typing.right, assocClose.right, 0.5f)
+        assertEquals("「×」和打字时的展开键同左缘", typing.left, assocClose.left, 0.5f)
     }
 
     @Test fun hideKeyboardOnlyWhenThereAreNoCandidates() {
@@ -252,7 +259,9 @@ class CandidateBarFeedbackTest {
         assertEquals(0, count("取消输入"))
         assertEquals(0, count("关闭联想"))
         assertEquals(0, countTag("toolbar-hide"))
-        assertEquals(2, countTag("candidate-expansion"))
+        // 打字那条例外仍是 ▾ 展开；联想那条最右是「×」（用户 12-02）。
+        assertEquals(1, countTag("candidate-expansion"))
+        assertEquals(1, countTag("candidate-association-close"))
     }
 
     @Test fun deletionRecoveryHasItsOwnExitWithoutChangingNormalButtons() {
@@ -275,7 +284,9 @@ class CandidateBarFeedbackTest {
         assertEquals(1, countTag("association-cancel-cross"))
         assertEquals(0, countTag("association-cancel"))
         assertEquals(0, count("取消输入"))
-        assertEquals(2, countTag("candidate-expansion"))
+        // 删字恢复只有自己的退出键。普通联想右边是关闭键，打字候选右边是展开键。
+        assertEquals(1, countTag("candidate-association-close"))
+        assertEquals(1, countTag("candidate-expansion"))
         val root = rule.activity.window.decorView
         fun capture(name: String) {
             val out = System.getenv("CYIME_RENDER_OUT") ?: return
@@ -301,7 +312,9 @@ class CandidateBarFeedbackTest {
         assertEquals(1, countTag("association-cancel-cross"))
         assertEquals(0, countTag("association-cancel"))
         assertEquals(0, count("取消输入"))
-        assertEquals(2, countTag("candidate-expansion"))
+        // 打字那条：▾ 展开；联想那条：最右「×」（用户 12-02）。
+        assertEquals(1, countTag("candidate-expansion"))
+        assertEquals(1, countTag("candidate-association-close"))
         rule.onNodeWithContentDescription("关闭联想", useUnmergedTree = true).performClick()
         assertEquals(1, cancelled)
     }

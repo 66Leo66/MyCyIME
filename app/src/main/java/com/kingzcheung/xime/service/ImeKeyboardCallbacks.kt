@@ -372,6 +372,11 @@ internal fun rememberImeKeyboardCallbacks(
             onGestureAction = { action, value ->
                 action.execute(service, value)
             },
+            // 英文键盘空格左侧的联想开关键：偏好一变，服务里的监听会清掉在途请求和已显示的英文候选。
+            onToggleEnglishPrediction = {
+                SettingsPreferences.setEnglishPredictionEnabled(
+                    service, !SettingsPreferences.isEnglishPredictionEnabled(service))
+            },
             onUpdateToolbarButtons = { buttons ->
                 SettingsPreferences.setToolbarButtons(service, buttons)
                 service.uiState.value = service.uiState.value.copy(toolbarButtons = buttons)

@@ -461,19 +461,22 @@ fun CandidateBar(
             showLeftIcon = true
         }
         is CandidateBarState.ChineseCandidates -> {
-            // 候选栏只排放得下的几个，其余可左右滑动查看；展开列表接到候选栏时也全部可滑到（只排可见的几个）。
-            displayCandidates = s.candidates
-            displayComments = s.comments
+            // 展开着的时候候选栏不再放候选（用户 12-02）：全部候选都在展开页纵向列表里，上下滑就够，
+            // 不用再分心去左右滑这条栏。栏里只留右边那一格「收回」。
+            displayCandidates = if (candidatePageExpanded) emptyList() else s.candidates
+            displayComments = if (candidatePageExpanded) emptyList() else s.comments
 
-            hasAnyMore = s.hasMore || s.candidates.size > 1
+            hasAnyMore = !candidatePageExpanded && (s.hasMore || s.candidates.size > 1)
             showLeftIcon = false
-            displayAssociation = s.associationCandidates.take(PredictionManager.MAX_ASSOCIATION_COUNT)
+            displayAssociation = if (candidatePageExpanded) emptyList()
+            else s.associationCandidates.take(PredictionManager.MAX_ASSOCIATION_COUNT)
         }
         is CandidateBarState.AssociationOnly -> {
+            // 展开着时同理：联想也在展开页末尾排着，栏里不再重复放一遍。
             displayCandidates = emptyList()
-            // 展开时和打字候选一样：栏里能放几个放几个，展开页从放不下的那个接着排（用户 11-03：只显示一个「除」）。
-            displayAssociation = s.candidates.take(maxOf(PredictionManager.MAX_ASSOCIATION_COUNT, s.highlightIndex + 1))
-            hasAnyMore = s.hasMore
+            displayAssociation = if (candidatePageExpanded) emptyList()
+            else s.candidates.take(maxOf(PredictionManager.MAX_ASSOCIATION_COUNT, s.highlightIndex + 1))
+            hasAnyMore = !candidatePageExpanded && s.hasMore
             showLeftIcon = false
             displayComments = s.comments
         }
@@ -512,6 +515,10 @@ fun CandidateBar(
     var barShownCandidates by remember(state) { mutableStateOf(-1) }
     var barShownAssociations by remember(state) { mutableStateOf(-1) }
     var associationsAllFit by remember(state) { mutableStateOf(false) }
+    // 边缘淡出盖什么颜色：纯色主题用候选栏自己的底色（和根背景一致）；
+    // 玻璃/图片主题底色是半透明的、底下透出键盘背景图，单色一定偏色，传 null 让淡出走离屏图层擦 alpha。
+    val edgeFadeColor: Color? = if (glassEnabled) null else protectedVisuals.backgroundColor
+        .takeIf { it != Color.Transparent && it.alpha > 0f }
     val barShowsAll = swipeExpand && when (state) {
         is CandidateBarState.ChineseCandidates -> !state.hasMore && barShownCandidates >= displayCandidates.size &&
             (displayAssociation.isEmpty() || barShownAssociations >= displayAssociation.size)
@@ -544,7 +551,7 @@ fun CandidateBar(
             it.preeditText.ifEmpty { it.inputText }
         }.orEmpty()
     } else ""
-    val preeditText = listOf(existingPreedit, strokePreedit, glidePreviewText)
+    val preeditText = listOf(existingPreedit, strokePreedit, glidePreviewText.takeIf { previewPrefs.showCodeInCandidateBar }.orEmpty())
         .filter { it.isNotBlank() }.joinToString(" ")
     // 编码只显示在选中的一处：显示在输入框时不再另浮拼音气泡，但正在输入笔画筛选（strokePreedit 不空）时仍在顶部拼音栏显示笔画。
     val showPreedit = showPreeditPreview && showInputTextRow && preeditText.isNotEmpty()
@@ -819,7 +826,8 @@ fun CandidateBar(
                     onVisibleAssociationsChanged = { shown -> barShownAssociations = shown.size; callbacks.onVisibleAssociationsChanged?.invoke(shown) },
                 ) else callbacks
                 PullToExpandCandidates(pullExpands, { pullExpand?.invoke() }, protectedVisuals.textColor,
-                    Modifier.weight(1f).fillMaxHeight(), onCollapse = pullCollapse, leadingGap = pullLeadingGap) {
+                    Modifier.weight(1f).fillMaxHeight(),
+                    onCollapse = pullCollapse, leadingGap = pullLeadingGap) {
                 FixedCandidateStrip(
                     candidates = if (previewAssociations) displayAssociation else displayCandidates,
                     associations = if (previewAssociations) emptyList() else displayAssociation,
@@ -846,10 +854,13 @@ fun CandidateBar(
                     onNearEnd = callbacks.onCandidateStripNearEnd,
                     scrollKey = (state as? CandidateBarState.ChineseCandidates)?.let { it.inputText to it.candidates.firstOrNull() },
                     itemPadding = candidateItemPadding,
+                    edgeFadeColorForStrip = edgeFadeColor,
+                    edgeFadeEnabled = hasAnyMore || candidatePageExpanded,
                 )
                 }
             } else if (state !is CandidateBarState.Idle) PullToExpandCandidates(pullExpands, { pullExpand?.invoke() },
-                protectedVisuals.textColor, Modifier.weight(1f), leadingGap = pullLeadingGap) { BoxWithConstraints(Modifier.fillMaxWidth()) {
+                protectedVisuals.textColor, Modifier.weight(1f),
+                leadingGap = pullLeadingGap) { BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val showComments = candidateCommentsVisible(maxWidth.value, density.fontScale,
                     candidateTextSize.toFloat(), commentsAllowed)
                 val showDividers = candidateDividersShown(4.dp, candidateItemPadding)
@@ -1062,7 +1073,21 @@ fun CandidateBar(
                     cornerRadius = edgeCorner,
                 )
             }
-            if (rightCloses || rightHides) {
+            // 联想态（候选栏里只有联想词）右边是「×」（用户 12-02 定）：点一下关掉联想，
+            // 关掉后回到空闲，同一格的收起键盘键再点一下才收起键盘。联想词没有「展开候选」这回事，
+            // 展开着的时候除外——那时是收回（▴），不留这个就退不出展开页。
+            // 「收键盘」「关闭」这两种模式是用户显式选的右边用法，照它们自己走（见下面的 rightHides / rightCloses）。
+            val associationRightCloses = state is CandidateBarState.AssociationOnly && !state.deletionRecovery &&
+                !isGlidePreview && !candidatePageExpanded &&
+                callbacks.onCancelInput != null && !rightCloses && !rightHides
+            if (associationRightCloses) {
+                KeyboardToolbarButton({ callbacks.onCancelInput?.invoke() }, edgePressedFill,
+                    modifier = Modifier.testTag("candidate-association-close"), restingFill = edgeButtonFill,
+                    slotWidth = edgeSlot, cornerRadius = edgeCorner, continuousPill = true) {
+                    Icon(Icons.Default.Close, contentDescription = "关闭联想并收起键盘",
+                        tint = protectedVisuals.textColor, modifier = Modifier.size(22.dp * LocalCandidateSizeFactor.current))
+                }
+            } else if (rightCloses || rightHides) {
                 if (closeAtRight) {
                     // 和下面收起键盘、空闲时的收起键同一格：同一个位置先关候选／联想，再点就收起键盘。
                     KeyboardToolbarButton({ callbacks.onCancelInput?.invoke() }, edgePressedFill,
@@ -1302,10 +1327,10 @@ private fun ClipboardPreviewBar(
     edgeCorner: androidx.compose.ui.unit.Dp? = null,
 ) {
     val previews = remember(candidates) { candidates.map { it.replace(Regex("[\\r\\n]+"), " ") } }
-    // 有图片时照旧只有图片那一个胶囊。
+    // 有图片时照旧只有图片那一个胶囊；文字只保留最新的一条原文记录。
     val splitAt = if (image != null) 0 else extractedCount.coerceIn(0, previews.size)
     val extracted = previews.subList(0, splitAt)
-    val originals = previews.subList(splitAt, previews.size)
+    val originals = previews.subList(splitAt, previews.size).take(1)
     val textMeasurer = rememberTextMeasurer()
     val textStyle = LocalTextStyle.current.merge(TextStyle(fontSize = 15.sp))
     val density = LocalDensity.current
@@ -1339,16 +1364,19 @@ private fun ClipboardPreviewBar(
                 }
                 return width
             }
-            // Reserve space for both icons and the scroll area's padding. Short previews
-            // size the capsule to their text; long previews keep the full scroll viewport.
-            val chromeWidth = 82.dp
+            // Reserve space for the paste icon and horizontal padding (no trailing open-clipboard button).
+            // Short previews shrink cleanly down to a balanced minimum pill width; long previews scroll inside.
+            val chromeWidth = 50.dp
+            val minCapsuleWidth = 88.dp
             val extractedChrome = 24.dp
             val availablePx = with(density) { maxWidth.roundToPx() }
             val capsuleGapPx = if (extracted.isEmpty()) 0 else with(density) { CLIPBOARD_CAPSULE_GAP.roundToPx() }
             val chromePx = with(density) { chromeWidth.roundToPx() }
+            val minCapsulePx = with(density) { minCapsuleWidth.roundToPx() }.coerceAtMost(availablePx)
             val extractedChromePx = with(density) { extractedChrome.roundToPx() }
-            val originalWantPx = chromePx + if (image != null) with(density) { 64.dp.roundToPx() }
+            val originalContentPx = if (image != null) with(density) { 60.dp.roundToPx() }
                 .coerceAtMost((availablePx - chromePx).coerceAtLeast(0)) else rowTextWidth(originals, availablePx)
+            val originalWantPx = (chromePx + originalContentPx).coerceAtLeast(minCapsulePx)
             val extractedWantPx = if (extracted.isEmpty()) 0 else extractedChromePx + rowTextWidth(extracted, availablePx)
             val (extractedWidthPx, originalWidthPx) = clipboardCapsuleWidths(availablePx, capsuleGapPx, extractedWantPx, originalWantPx)
             Row(horizontalArrangement = Arrangement.spacedBy(CLIPBOARD_CAPSULE_GAP), verticalAlignment = Alignment.CenterVertically) {
@@ -1367,17 +1395,23 @@ private fun ClipboardPreviewBar(
                     }
                 }
                 Row(
-                    capsuleModifier.width(with(density) { originalWidthPx.toDp() }).testTag("clipboard-preview-pill")
-                        .padding(start = 12.dp, end = 4.dp),
+                    capsuleModifier
+                        .width(with(density) { originalWidthPx.toDp() })
+                        .testTag("clipboard-preview-pill")
+                        .clickable(enabled = image != null || originals.isNotEmpty()) {
+                            if (image != null) callbacks.onClipboardImageSelect?.invoke(image)
+                            else if (originals.isNotEmpty()) callbacks.onCandidateSelect(splitAt)
+                        }
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Default.ContentPaste, contentDescription = null,
                         tint = visuals.textColor, modifier = Modifier.size(18.dp * LocalCandidateSizeFactor.current))
                     if (image != null) {
                         ClipboardImagePreview(image,
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).padding(start = 8.dp),
                             onPaste = { callbacks.onClipboardImageSelect?.invoke(image) })
-                    } else LazyRow(Modifier.weight(1f).padding(horizontal = 8.dp).testTag("clipboard-preview-scroll"),
+                    } else LazyRow(Modifier.weight(1f).padding(start = 8.dp).testTag("clipboard-preview-scroll"),
                         overscrollEffect = null) {
                         itemsIndexed(originals) { index, preview ->
                             // 预览可横向滚动全部内容；换行仅在显示时折成空格，粘贴仍使用原文。
@@ -1386,17 +1420,8 @@ private fun ClipboardPreviewBar(
                                 softWrap = false,
                                 modifier = Modifier.testTag("clipboard-preview-text:$candidateIndex")
                                     .clickable { callbacks.onCandidateSelect(candidateIndex) }
-                                    .padding(vertical = verticalTextPadding, horizontal = if (index == 0) 0.dp else 8.dp))
+                                    .padding(vertical = verticalTextPadding))
                         }
-                    }
-                    Box(Modifier.size(30.dp).clip(CircleShape)
-                        .then(if (image != null) Modifier.testTag("clipboard-image-more") else Modifier)
-                        .clickable {
-                            (callbacks.onOpenClipboard ?: if (image != null) callbacks.onExpandClipboardImages else null)?.invoke()
-                        },
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "打开剪贴板",
-                            tint = visuals.accentColor, modifier = Modifier.size(22.dp * LocalCandidateSizeFactor.current))
                     }
                 }
             }
@@ -2710,6 +2735,10 @@ internal fun FixedCandidateStrip(
      * 露全它就滑到头了；一屏没排满时调 [onNearEnd] 接上后面的。
      */
     firstScreenOnly: Boolean = false,
+    /** 右缘淡出盖什么色：纯色主题传候选栏底色；玻璃/图片主题传 null（走离屏图层擦 alpha）。 */
+    edgeFadeColorForStrip: Color? = null,
+    /** 右边还有内容被裁着时才画右缘淡出。 */
+    edgeFadeEnabled: Boolean = false,
 ) {
     // 首尾长候选连同注释会试十多种换行排版，候选列表局部更新时复用这些结果。
     val measurer = rememberTextMeasurer(cacheSize = 32)
@@ -2753,14 +2782,22 @@ internal fun FixedCandidateStrip(
     val associationFocus = associationHighlight?.takeIf { candidates.isEmpty() }
     val highlightVisible = candidates.isNotEmpty() || associationFocus in associations.indices
     // 候选栏里这条铺满栏高（见 candidateGapTaps），候选照旧上下居中。
-    BoxWithConstraints(modifier.clipToBounds().testTag("candidate-fixed-strip")
+    // 右缘淡出（用户反馈：三个字的候选最后那个字被切在栏边，看成两个字）：
+    // 候选条是 clipToBounds 硬裁的，右边紧挨着展开按钮的实心底，半个字停在那里读不出来。
+    // 画在候选条自己身上，不去动外面 PullToExpandCandidates 的 modifier —— 那里带着 weight(1f)，
+    // 套上图层会让右边那格量成 0 宽、点不到。只有右边还有内容时才画。
+    BoxWithConstraints(Modifier.candidateEdgeFade(color = edgeFadeColorForStrip, enabled = edgeFadeEnabled)
+        .then(modifier).clipToBounds().testTag("candidate-fixed-strip")
         .onGloballyPositioned { stripOriginX = it.positionInWindow().x; stripRootOrigin = it.boundsInRoot().topLeft }
-        .drawBehind {
+        .drawWithContent {
+            // 选中底色画在候选底下（在内容之前画），和原来 drawBehind 的顺序一致。
             val rect = highlightBox.value
             if (highlightShown && highlightVisible && focusedOnScreen && CandidateDropTargets.shared.hoveredBounds == null && rect.width > 0f)
                 drawRoundRect(highlightAccent.copy(alpha = 0.2f), rect.topLeft - stripRootOrigin, rect.size,
                     androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()))
-        }, contentAlignment = Alignment.CenterStart) {
+            drawContent()
+        },
+        contentAlignment = Alignment.CenterStart) {
         // 中缝在本条内的位置（像素）；未测到位置前按整条排。
         val localGap = gapWindowX?.takeUnless { stripOriginX.isNaN() }?.let { (l, r) ->
             val left = (l - stripOriginX).coerceIn(0f, constraints.maxWidth.toFloat())

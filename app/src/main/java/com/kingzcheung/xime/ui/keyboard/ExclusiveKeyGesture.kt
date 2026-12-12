@@ -100,10 +100,12 @@ internal fun KeyGestureActions.withLetterSwipes(
     val up = bindings["$letter.up"]
     val down = bindings["$letter.down"]
     if (left == null && right == null && up == null && down == null) return this
-    fun label(value: String?) = com.kingzcheung.xime.settings.LetterSwipeBindings.label(value)
-    return copy(leftText = label(left) ?: leftText, rightText = label(right) ?: rightText,
-        upText = label(up) ?: upText, downText = label(down) ?: downText,
-        upPreviewText = label(up) ?: upPreviewText, downPreviewText = label(down) ?: downPreviewText,
+    // 移光标动作不在键面上写名字（用户 12-02：G 键设成四向移光标后不要「光标上」「光标下」）：
+    // 方向就是动作本身，写出来只把键帽撑乱。动作照旧生效，只是不给提示文字。
+    fun hint(value: String?) = com.kingzcheung.xime.settings.LetterSwipeBindings.cornerHint(value)
+    return copy(leftText = hint(left) ?: leftText, rightText = hint(right) ?: rightText,
+        upText = hint(up) ?: upText, downText = hint(down) ?: downText,
+        upPreviewText = hint(up) ?: upPreviewText, downPreviewText = hint(down) ?: downPreviewText,
         onLeft = left?.let { { execute(it) } } ?: onLeft,
         onRight = right?.let { { execute(it) } } ?: onRight,
         onUp = up?.let { action -> { _: String -> execute(action) } } ?: onUp,

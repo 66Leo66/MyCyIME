@@ -84,12 +84,23 @@ class CandidateModeMatrixTest {
             else -> cancel
         }
         val swipes = mode != Mode.DEFAULT
+        // 展开着时候选栏里不放候选（用户 12-02），但左边那个「<」取消键照旧在（它的位置不受影响）。
+        val expandedEmpty = bar == Bar.EXPANDED
         return when (action) {
-            Action.LEFT -> if (leftKey) "cancel" else word
+            Action.LEFT -> when {
+                leftKey -> "cancel"
+                expandedEmpty -> "-"
+                else -> word
+            }
             Action.RIGHT -> when (mode) {
                 Mode.HIDE -> "hide"
                 Mode.CLOSE -> "cancel"
-                else -> if (bar == Bar.EXPANDED) "back" else "expand"
+                // 联想态最右是「×」关联想（用户 12-02）；展开着是收回；其余是展开候选。
+                else -> when {
+                    expandedEmpty -> "back"
+                    bar == Bar.ASSOCIATION -> "cancel"
+                    else -> "expand"
+                }
             }
             Action.SWIPE_LEFT, Action.SWIPE_RIGHT -> when {
                 !swipes -> "-"

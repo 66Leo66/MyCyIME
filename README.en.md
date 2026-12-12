@@ -1,3 +1,5 @@
+> This is **MyCyIME**, an unofficial fork. Get ARM64 APKs from [MyCyIME Releases](https://github.com/66Leo66/MyCyIME/releases). Back up settings and dictionaries before switching from another signer. The upstream README follows. [Build and release guide](.github/MYCYIME.md)
+
 <h1 align="center">CyIME</h1>
 
 <p align="center">

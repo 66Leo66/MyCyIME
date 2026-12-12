@@ -1,3 +1,5 @@
+> 這裡是非官方分支 **MyCyIME**。請從 [MyCyIME 發布頁](https://github.com/66Leo66/MyCyIME/releases) 下載 ARM64 安裝包。首次從其他簽章的版本切換前，請先備份設定和詞庫。下方為上游專案說明。[建置與發布](.github/MYCYIME.md)
+
 <h1 align="center">CyIME</h1>
 
 <p align="center">

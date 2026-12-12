@@ -22,5 +22,6 @@
     <exclude domain="sharedpref" path="clipboard_board.xml" />
     <exclude domain="sharedpref" path="clipboard_images.xml" />
     <exclude domain="sharedpref" path="windows_device_pairing.xml" />
+    <exclude domain="sharedpref" path="wetype_device_pairing.xml" />
     <exclude domain="sharedpref" path="webdav_sync.xml" />
 </full-backup-content>

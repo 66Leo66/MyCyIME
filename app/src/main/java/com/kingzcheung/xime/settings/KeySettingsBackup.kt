@@ -3,6 +3,7 @@ package com.kingzcheung.xime.settings
 import android.content.Context
 import android.net.Uri
 import com.kingzcheung.xime.ui.keyboard.CursorGestureMode
+import com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation
 import com.kingzcheung.xime.ui.keyboard.KeySlideMode
 import com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences
 import com.kingzcheung.xime.ui.keyboard.SideSymbolTarget
@@ -43,7 +44,13 @@ internal object KeySettingsBackup {
     private val spaceHoldActions: Set<String> by lazy { SpaceHoldAction.entries.map { it.name }.toSet() }
     private val keySlideModes: Set<String> by lazy { KeySlideMode.entries.map { it.name }.toSet() }
 
+    private val cursorBackups = setOf(LetterSwipeBindings.previousCursorKey(false), LetterSwipeBindings.previousCursorKey(true))
+    private val punctuationKeys = setOf(PunctuationKeySymbols.CHINESE, PunctuationKeySymbols.ENGLISH)
     private val types: Map<String, String> = buildMap {
+        (cursorBackups + punctuationKeys).forEach { put(it, "ss") }
+        put(EnglishLeftPunctuation.KEY, "s")
+        put("qwerty_comma_key", "b")
+        put("qwerty_period_key", "b")
         for (language in listOf("zh", "en")) {
             for (variant in CornerVariant.entries) {
                 val suffix = if (variant.id.isEmpty()) "" else "${variant.id}:"
@@ -163,7 +170,7 @@ internal object KeySettingsBackup {
         for (key in root.keys().asSequence().toList()) {
             val entry = root.optJSONObject(key) ?: continue
             when {
-                key == LetterSwipeBindings.CHINESE || key == LetterSwipeBindings.ENGLISH -> {
+                key in cursorBackups || key == LetterSwipeBindings.CHINESE || key == LetterSwipeBindings.ENGLISH -> {
                     val arr = entry.optJSONArray("v") ?: continue
                     val cleaned = LinkedHashMap<String, String>()
                     for (i in 0 until arr.length()) {
@@ -239,6 +246,7 @@ internal object KeySettingsBackup {
                 require(raw is String) { "文本按键设置值无效：$key" }
                 when (key) {
                     "qwerty_symbol_versions", "qwerty_symbol_versions_en" -> validateVersionsString(raw, key)
+                    EnglishLeftPunctuation.KEY -> require(EnglishLeftPunctuation.entries.any { it.id == raw }) { "英文左侧按键无效" }
                     "symbol_input_mode" -> if (strictEnumsAndRanges) require(raw in symbolInputModes) { "角标输入模式无效：$raw" }
                     "cursor_gesture_mode" -> if (strictEnumsAndRanges) require(raw in cursorGestureModes) { "光标手势模式无效：$raw" }
                     "space_hold_action" -> if (strictEnumsAndRanges) require(raw in spaceHoldActions) { "长按空格动作无效：$raw" }
@@ -255,15 +263,19 @@ internal object KeySettingsBackup {
                     elem
                 }
                 when {
-                    key == LetterSwipeBindings.CHINESE || key == LetterSwipeBindings.ENGLISH -> {
+                    key in cursorBackups || key == LetterSwipeBindings.CHINESE || key == LetterSwipeBindings.ENGLISH -> {
                         val seenSlots = HashSet<String>()
                         for (item in items) {
+                            require(key !in cursorBackups || item.startsWith("g.")) { "G 键备份含有其他键" }
                             require('\t' in item) { "字母滑动动作格式错误：$key" }
                             val slot = item.substringBefore('\t')
                             val action = item.substringAfter('\t', "")
                             require(isValidLetterSwipe(slot, action)) { "不支持的字母滑动动作：$item" }
                             require(seenSlots.add(slot)) { "重复的字母滑动槽位：$slot" }
                         }
+                    }
+                    key in punctuationKeys -> {
+                        require(PunctuationKeySymbols.parse(items.toSet()).size == items.size) { "标点键槽位重复或符号无效" }
                     }
                     key == LetterSwipeBindings.T9 -> {
                         val seenSlots = HashSet<String>()

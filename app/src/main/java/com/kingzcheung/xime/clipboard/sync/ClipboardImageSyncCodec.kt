@@ -58,7 +58,7 @@ internal object ClipboardImageSyncCodec {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         var sampleSize = 1
-        while ((bounds.outWidth / sampleSize) * (bounds.outHeight / sampleSize) > 16_000_000) {
+        while ((bounds.outWidth.toLong() / sampleSize) * (bounds.outHeight / sampleSize) > 16_000_000) {
             sampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }

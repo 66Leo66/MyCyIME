@@ -15,8 +15,11 @@ class WeTypeProtocolTest {
 
     @Test
     fun secp128r1CurveParametersAndEcdhSymmetry() {
-        assertTrue(Secp128r1.isOnCurve(Secp128r1.GX, Secp128r1.GY))
-        assertNull("n * G must be point at infinity", Secp128r1.multiply(Secp128r1.N, Secp128r1.G))
+        val generator = "04161FF7528B899B2D0C28607CA52C5B86CF5AC8395BAFEB13C02DA292DDED7A83"
+        assertEquals(generator, Secp128r1.publicKeyHex(BigInteger.ONE))
+        assertArrayEquals(generator.substring(2, 34).hexToBytes(), Secp128r1.ecdhSharedX(BigInteger.ONE, generator))
+        assertTrue(runCatching { Secp128r1.privateScalarFromHex("0".repeat(32)) }.isFailure)
+        assertTrue(runCatching { Secp128r1.privateScalarFromHex("FFFFFFFE0000000075A30D1B9038A115") }.isFailure)
 
         val alice = WeTypeProtocol.IdentityKey.generate(SecureRandom())
         val bob = WeTypeProtocol.IdentityKey.generate(SecureRandom())

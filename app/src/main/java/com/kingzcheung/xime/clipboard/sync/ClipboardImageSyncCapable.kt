@@ -25,7 +25,9 @@ sealed interface SyncedClipboardItem {
  */
 interface ClipboardImageSyncCapable {
     val maxImageBytes: Int
-    val isPushActive: Boolean get() = false
+    val pushConnected: kotlinx.coroutines.flow.StateFlow<Boolean>
+    val isPushActive: Boolean get() = pushConnected.value
+    fun onLocalCopy() {}
     suspend fun warmUp() {}
     fun startPush(onRemoteUpdate: () -> Unit) {}
     fun stopPush() {}

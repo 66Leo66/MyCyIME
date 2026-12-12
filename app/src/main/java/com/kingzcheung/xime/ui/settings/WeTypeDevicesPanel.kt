@@ -127,7 +127,7 @@ internal fun WeTypeDevicesPanelContent(
         ) {
             Text(status, style = MaterialTheme.typography.titleMedium)
             Text(
-                "兼容微信输入法（WeType）跨设备剪贴板（基于开源 wx-ime-sdk 协议，非腾讯官方实现），通过 6 位配对码与电脑、iPhone 等设备同步文字和图片。",
+                "兼容微信输入法（WeType）跨设备剪贴板（基于开源 wx-ime-sdk 协议，非腾讯官方实现），配对后请手动开启同步。开启后，复制的文字和图片将通过微信输入法服务发送到配对设备。请勿同步敏感内容。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

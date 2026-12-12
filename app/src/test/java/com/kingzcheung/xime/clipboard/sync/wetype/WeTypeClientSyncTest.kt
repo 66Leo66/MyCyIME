@@ -450,5 +450,10 @@ class WeTypeClientSyncTest {
         assertNull(store.state!!.pending)
         val reopenedAfterAck = WeTypeClient(store = store, transport = server, imageCache = imageCache, nowMs = { 1_750_000_000_000L })
         assertNull(reopenedAfterAck.pollClipboardItem())
+
+        // A deliberate copy after the received clip is a new clipboard revision.
+        transport.onLocalCopy()
+        assertTrue(transport.pushImage(pulled.image))
+        assertEquals(beforeCount + 1, server.receivedMessages.size)
     }
 }

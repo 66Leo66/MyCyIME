@@ -198,7 +198,8 @@ internal fun QwertySymbolEditor(onBack: () -> Unit, initialTarget: String? = nul
                         text = { Text(if (cursorOn) "取消 G 键四向移光标" else "G 键四向滑动改为移动光标") },
                         enabled = loaded, modifier = Modifier.testTag("symbol-g-cursor-preset"), onClick = {
                             menu = false
-                            if (cursorOn) persist(values, LetterSwipeBindings.withoutCursorPreset(swipes), "G 键已换回原来的滑动动作")
+                            if (cursorOn) persist(values,
+                                LetterSwipeBindings.restoreCursorBindings(context, english, swipes), "已取消 G 键四向移光标")
                             else persist(values, LetterSwipeBindings.withCursorPreset(swipes),
                                 "G 键四向滑动已改为移动光标")
                         })

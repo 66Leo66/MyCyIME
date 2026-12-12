@@ -168,9 +168,11 @@ private fun BottomRowPreview(
 ) {
     val leftComma = comma && leftMode == EnglishLeftPunctuation.COMMA
     val (defaultLeft, defaultRight) = spacePunctuationKeys(leftComma, period, fullWidth = !english, english = english)
-    val (left, right) = PunctuationKeySymbols.override(defaultLeft to defaultRight, values)
+    val (customLeft, customRight) = PunctuationKeySymbols.override(defaultLeft to defaultRight, values)
+    val left = customLeft.takeIf { leftComma }
+    val right = customRight.takeIf { period }
     val onSurface = MaterialTheme.colorScheme.onSurface
-    var slotWeight = 3.9f + 1f - (if (leftComma || leftMode == EnglishLeftPunctuation.PREDICTION) 1f else 0f) -
+    val slotWeight = 3.9f + 1f - (if (leftComma || leftMode == EnglishLeftPunctuation.PREDICTION) 1f else 0f) -
         (if (right != null) 1f else 0f)
 
     @Composable

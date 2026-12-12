@@ -326,6 +326,8 @@ androidComponents {
 }
 dependencies {
     implementation(project(":plugin-core"))
+    // Lightweight ECDH API for the WeType wire protocol. No process-wide provider registration.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)

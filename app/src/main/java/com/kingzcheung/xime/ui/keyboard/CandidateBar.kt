@@ -855,7 +855,7 @@ fun CandidateBar(
                     scrollKey = (state as? CandidateBarState.ChineseCandidates)?.let { it.inputText to it.candidates.firstOrNull() },
                     itemPadding = candidateItemPadding,
                     edgeFadeColorForStrip = edgeFadeColor,
-                    edgeFadeEnabled = hasAnyMore || candidatePageExpanded,
+                    edgeFadeEnabled = true,
                 )
                 }
             } else if (state !is CandidateBarState.Idle) PullToExpandCandidates(pullExpands, { pullExpand?.invoke() },
@@ -1084,7 +1084,7 @@ fun CandidateBar(
                 KeyboardToolbarButton({ callbacks.onCancelInput?.invoke() }, edgePressedFill,
                     modifier = Modifier.testTag("candidate-association-close"), restingFill = edgeButtonFill,
                     slotWidth = edgeSlot, cornerRadius = edgeCorner, continuousPill = true) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭联想并收起键盘",
+                    Icon(Icons.Default.Close, contentDescription = "关闭联想，保留键盘",
                         tint = protectedVisuals.textColor, modifier = Modifier.size(22.dp * LocalCandidateSizeFactor.current))
                 }
             } else if (rightCloses || rightHides) {
@@ -2786,8 +2786,7 @@ internal fun FixedCandidateStrip(
     // 候选条是 clipToBounds 硬裁的，右边紧挨着展开按钮的实心底，半个字停在那里读不出来。
     // 画在候选条自己身上，不去动外面 PullToExpandCandidates 的 modifier —— 那里带着 weight(1f)，
     // 套上图层会让右边那格量成 0 宽、点不到。只有右边还有内容时才画。
-    BoxWithConstraints(Modifier.candidateEdgeFade(color = edgeFadeColorForStrip, enabled = edgeFadeEnabled)
-        .then(modifier).clipToBounds().testTag("candidate-fixed-strip")
+    BoxWithConstraints(modifier.clipToBounds().testTag("candidate-fixed-strip")
         .onGloballyPositioned { stripOriginX = it.positionInWindow().x; stripRootOrigin = it.boundsInRoot().topLeft }
         .drawWithContent {
             // 选中底色画在候选底下（在内容之前画），和原来 drawBehind 的顺序一致。
@@ -2970,7 +2969,7 @@ internal fun FixedCandidateStrip(
                 selectionFill = shiftDragFree && !highlightShown,
                 onFocusedBounds = { focusedBounds = it; focusedOnScreen = true },
                 onFocusedGone = { focusedOnScreen = false },
-                firstScreenOnly = firstScreenOnly)
+                firstScreenOnly = firstScreenOnly, edgeFadeEnabled = edgeFadeEnabled, edgeFadeColor = edgeFadeColorForStrip)
             return@BoxWithConstraints
         }
         val showDividers = candidateDividersShown(itemSpacing, itemPadding)
@@ -2978,7 +2977,11 @@ internal fun FixedCandidateStrip(
         segments.forEach { (segmentIndices, offsetPx) ->
         val segmentPx = if (offsetPx == 0 && localGap != null) localGap.first else constraints.maxWidth - offsetPx
         Row(Modifier.offset { androidx.compose.ui.unit.IntOffset(offsetPx, 0) }
-            .widthIn(max = with(density) { segmentPx.toDp() }).clipToBounds(),
+            .widthIn(max = with(density) { segmentPx.toDp() })
+            .candidateEdgeFade(edgeFadeColorForStrip, enabled = edgeFadeEnabled &&
+                segmentIndices.isNotEmpty() && segmentIndices.last() == visibleIndices.last &&
+                window.completeCount < visibleIndices.count())
+            .clipToBounds(),
             horizontalArrangement = Arrangement.spacedBy(itemSpacing), verticalAlignment = Alignment.CenterVertically) {
             segmentIndices.forEachIndexed { position, index ->
                 // 联想按词定身份：按下后联想换了一组，手指松开不选中换上来的那个词（和展开页一样）。
@@ -3034,6 +3037,8 @@ private fun ScrollableCandidateRow(
     selectionFill: Boolean,
     onFocusedBounds: (androidx.compose.ui.geometry.Rect) -> Unit,
     onFocusedGone: () -> Unit,
+    edgeFadeEnabled: Boolean,
+    edgeFadeColor: Color?,
     firstScreenOnly: Boolean = false,
 ) {
     val start = shown.first.takeUnless { shown.isEmpty() } ?: 0
@@ -3131,7 +3136,17 @@ private fun ScrollableCandidateRow(
     // 候选栏不要边缘拉伸回弹（这个文件里的几条横滑行都一样）：回弹没收完时，列表把每次按下都当成接着滑，
     // 点候选选不上，按着时栏尾藏起来的半截候选还会露出来（用户录屏 11-05：有的手机回弹一直收不完，
     // 横滑一下才恢复）。
-    LazyRow(Modifier.fillMaxWidth().wheelScroll(listState).gamepadScrollRegion(listState, horizontal = true)
+    // Ignore the snap padding after the last item. Read geometry only when overflow changes.
+    val clipped by remember(listState, labelPadding) {
+        androidx.compose.runtime.derivedStateOf {
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            last != null && candidateTailClipped(last.index, layout.totalItemsCount,
+                last.offset + last.size, labelPadding, layout.viewportEndOffset)
+        }
+    }
+    LazyRow(Modifier.fillMaxWidth().candidateEdgeFade(edgeFadeColor, edgeFadeEnabled && clipped)
+        .wheelScroll(listState).gamepadScrollRegion(listState, horizontal = true)
         .testTag("candidate-scroll-row"), state = listState,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(end = tailPadding),
         flingBehavior = if (longVisible) freeFling else snapFling,

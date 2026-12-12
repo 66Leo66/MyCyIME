@@ -102,6 +102,28 @@ internal object LetterSwipeBindings {
     fun withoutCursorPreset(current: Map<String, String>): Map<String, String> =
         current - cursorPresetActions.keys.map { "$CURSOR_PRESET_LETTER.$it" }.toSet()
 
+    fun previousCursorKey(english: Boolean) = key(english) + "_before_cursor"
+
+    /** Save the old G bindings in the same transaction as the preset, once per language. */
+    fun writeSwipes(prefs: android.content.SharedPreferences, edit: android.content.SharedPreferences.Editor,
+        english: Boolean, next: Map<String, String>) {
+        val previousKey = previousCursorKey(english)
+        if (!hasCursorPreset(next)) {
+            edit.remove(previousKey)
+        } else {
+            val old = parse(prefs.getStringSet(key(english), null).orEmpty())
+            if (!hasCursorPreset(old)) {
+                edit.putStringSet(previousKey, encode(old.filterKeys { it.startsWith("g.") }))
+            }
+        }
+        edit.putStringSet(key(english), encode(next))
+    }
+
+    fun restoreCursorBindings(context: Context, english: Boolean, current: Map<String, String>): Map<String, String> {
+        val stored = SettingsPreferences.getPrefsPublic(context).getStringSet(previousCursorKey(english), null)
+        return withoutCursorPreset(current) + parse(stored.orEmpty()).filterKeys { it.startsWith("g.") }
+    }
+
     fun load(context: Context, english: Boolean): Map<String, String> {
         val prefs = SettingsPreferences.getPrefsPublic(context)
         if (prefs.contains(LEGACY_ZXCV_KEY)) migrateLegacyZxcv(context)

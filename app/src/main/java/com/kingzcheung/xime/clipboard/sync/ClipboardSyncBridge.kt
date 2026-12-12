@@ -41,6 +41,7 @@ class ClipboardSyncBridge(
     pullIntervalMs: Long = DEFAULT_PULL_INTERVAL_MS,
     /** 键盘开着时按 [pullIntervalMs] 一直拉（#45），默认关。 */
     keepPulling: Boolean = false,
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val systemClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as AndroidClipboardManager
     private val appContext = context.applicationContext
@@ -69,10 +70,10 @@ class ClipboardSyncBridge(
     private var pendingImage: PendingImagePush? = null
     private var imageLoadJob: Job? = null
     private var pushCheckJob: Job? = null
-    private var pushRequested = false
+    private val pulls = MediaPullRequests()
+    private val privacy by lazy { appContext.getSharedPreferences(ClipboardManager.PREFS_NAME, Context.MODE_PRIVATE) }
     private var lastObservedImageRevision = Long.MIN_VALUE
     private var lastObservedTextRevision = Long.MIN_VALUE
-    private var lastReceivedImageSha256: String? = null
     private var mediaRetryAt = 0L
     private var mediaRetryDelay = MEDIA_INITIAL_RETRY_MS
     private var localChangeGeneration = 0L
@@ -111,11 +112,11 @@ class ClipboardSyncBridge(
     }
     private val listener = AndroidClipboardManager.OnPrimaryClipChangedListener {
         // Use the system event, not delayed database history inserts or edits.
-        observeLocalClipboard()
+        observeLocalClipboard(fromListener = true)
         wake.trySend(Unit)
     }
 
-    private fun observeLocalClipboard() {
+    private fun observeLocalClipboard(fromListener: Boolean = false) {
         // Preserve the Windows relay and text plugins' own change and retry handling.
         if (imagePlugin == null) {
             val snapshot = port.read()
@@ -123,47 +124,40 @@ class ClipboardSyncBridge(
             session?.localChanged(snapshot)
             return
         }
-        val desc = try { systemClipboard.primaryClipDescription } catch (_: SecurityException) { return } ?: return
-        val label = desc.label
-        if (label == ClipboardManager.RECEIVED_CLIP_LABEL ||
-            label == ClipboardManager.RECEIVED_IMAGE_CLIP_LABEL ||
-            label == ClipboardManager.INTERNAL_IMAGE_CLIP_LABEL
-        ) {
-            return
-        }
-        val stamp = desc.timestamp
-        if (stamp != 0L && (stamp == lastObservedImageRevision || stamp == lastObservedTextRevision)) {
-            return
-        }
+        val desc = try { systemClipboard.primaryClipDescription } catch (_: SecurityException) { return }
+        val stamp = desc?.timestamp ?: 0L
+        val sensitive = desc?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
+            com.kingzcheung.xime.settings.IncognitoState.active ||
+            com.kingzcheung.xime.settings.SettingsPreferences.isIncognito(appContext)
+        // Remember the revision, never the contents. This also survives a bridge or process restart.
+        if (sensitive && stamp != 0L) privacy.edit().putLong(ClipboardManager.PRIVATE_REVISION, stamp).apply()
+        val suppress = desc == null || sensitive || (stamp == 0L && !fromListener) ||
+            privacy.getLong(ClipboardManager.PRIVATE_REVISION, Long.MIN_VALUE) == stamp
+        if (!suppress && stamp != 0L && (stamp == lastObservedImageRevision || stamp == lastObservedTextRevision)) return
+        if (desc?.label == ClipboardManager.RECEIVED_CLIP_LABEL ||
+            desc?.label == ClipboardManager.RECEIVED_IMAGE_CLIP_LABEL ||
+            desc?.label == ClipboardManager.INTERNAL_IMAGE_CLIP_LABEL) return
+
+        imageLoadJob?.cancel()
+        imageLoadJob = null
+        pendingImage = null
+        localChangeGeneration++
+        session?.localChanged(SyncClipboardSnapshot(null, stamp, sensitive = suppress))
+        if (suppress || desc == null) return
+        imagePlugin.onLocalCopy()
         val hasImageMime = (0 until desc.mimeTypeCount).any {
             val mime = desc.getMimeType(it)
             mime.startsWith("image/") || mime == "text/uri-list" || mime == "*/*"
         }
         if (hasImageMime) {
             val clip = try { systemClipboard.primaryClip } catch (_: SecurityException) { return } ?: return
-            val sensitive = desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
-                com.kingzcheung.xime.settings.IncognitoState.active ||
-                com.kingzcheung.xime.settings.SettingsPreferences.isIncognito(appContext)
-            if (sensitive) return
-            val imageUri = extractPrimaryImageUri(clip)
-            if (imageUri != null) {
-                lastObservedImageRevision = stamp
-                pendingImage = null
-                localChangeGeneration++
-                // Clear any stale pending text push so a newer image wins.
-                session?.localChanged(SyncClipboardSnapshot(null, stamp))
-                queueLocalImageRead(imageUri, stamp, imagePlugin.maxImageBytes)
-                return
-            }
+            if (clip.description.timestamp != stamp) return
+            lastObservedImageRevision = stamp
+            queueLocalImageRead(clip, stamp, imagePlugin.maxImageBytes)
+        } else {
+            lastObservedTextRevision = stamp
+            session?.localChanged(port.read())
         }
-        val snapshot = port.read()
-        lastObservedTextRevision = snapshot.revision
-        // Not an image clip: cancel any in-flight image load/push and handle text normally.
-        imageLoadJob?.cancel()
-        imageLoadJob = null
-        pendingImage = null
-        localChangeGeneration++
-        session?.localChanged(snapshot)
     }
 
     private fun extractPrimaryImageUri(clip: ClipData): Uri? {
@@ -180,17 +174,20 @@ class ClipboardSyncBridge(
         return sources.firstOrNull()?.uri?.let(Uri::parse)
     }
 
-    private fun queueLocalImageRead(uri: Uri, revision: Long, maxBytes: Int) {
-        imageLoadJob?.cancel()
+    private fun queueLocalImageRead(clip: ClipData, revision: Long, maxBytes: Int) {
+        val generation = localChangeGeneration
         imageLoadJob = scope.launch {
-            val payload = withContext(Dispatchers.IO) {
-                runCatching { ClipboardImageSyncCodec.readAndNormalize(appContext, uri, maxBytes) }.getOrNull()
-            } ?: return@launch
-            if (payload.sha256 == lastReceivedImageSha256) return@launch
-            if (revision != 0L && revision != lastObservedImageRevision) return@launch
-            pendingImage = PendingImagePush(revision, payload)
-            wake.trySend(Unit)
-        }
+            // MIME resolution can call another app's provider. Keep it off the IME thread.
+            val uri = withContext(Dispatchers.IO) { runCatching { extractPrimaryImageUri(clip) }.getOrNull() }
+            val payload = uri?.let {
+                withContext(Dispatchers.IO) {
+                    runCatching { ClipboardImageSyncCodec.readAndNormalize(appContext, it, maxBytes) }.getOrNull()
+                }
+            }
+            if (generation != localChangeGeneration || currentClipTimestamp() != revision) return@launch
+            if (payload != null) pendingImage = PendingImagePush(revision, payload)
+            else if (uri == null) session?.localChanged(port.read()) // wildcard text clip
+        }.also { job -> job.invokeOnCompletion { wake.trySend(Unit) } }
     }
 
     private fun currentClipTimestamp(): Long =
@@ -202,7 +199,7 @@ class ClipboardSyncBridge(
         if (status == 429) {
             mediaRetryDelay = maxOf(mediaRetryDelay, MEDIA_RATE_LIMIT_RETRY_MS)
         }
-        mediaRetryAt = SystemClock.elapsedRealtime() + mediaRetryDelay
+        mediaRetryAt = nowMs() + mediaRetryDelay
         mediaRetryDelay = (mediaRetryDelay * 2).coerceAtMost(MAX_TIMER_MS)
     }
 
@@ -210,12 +207,12 @@ class ClipboardSyncBridge(
         mediaRetryAt = 0L
         mediaRetryDelay = MEDIA_INITIAL_RETRY_MS
         failing = false
-        lastContactAt = SystemClock.elapsedRealtime()
+        lastContactAt = nowMs()
     }
 
-    private suspend fun pumpMediaChannel(pullRequested: Boolean, allowBackgroundPush: Boolean, requestVisibility: Long) {
+    private suspend fun pumpMediaChannel() {
         val media = imagePlugin ?: return
-        val now = SystemClock.elapsedRealtime()
+        val now = nowMs()
         val imgCopy = pendingImage
         if (imgCopy != null) {
             if (now < mediaRetryAt) return
@@ -234,7 +231,13 @@ class ClipboardSyncBridge(
                 return
             }
         }
-        if (pendingImage != null || session?.hasPendingPush == true || !pullRequested || now < mediaRetryAt) return
+        if (pendingImage != null || session?.hasPendingPush == true || imageLoadJob?.isActive == true ||
+            nowMs() < mediaRetryAt) return
+        val allowBackgroundPush = pulls.take(visible) ?: return
+        val requestVisibility = visibilityGeneration
+        lastPullAt = nowMs()
+        if (com.kingzcheung.xime.settings.IncognitoState.active ||
+            com.kingzcheung.xime.settings.SettingsPreferences.isIncognito(appContext)) return
         val before = port.read()
         if (before.sensitive) return
         val beforeStamp = currentClipTimestamp()
@@ -267,7 +270,6 @@ class ClipboardSyncBridge(
                     // Saving the file suspends. Keep a newer local copy if one arrived meanwhile.
                     if (localChangeGeneration != requestGen || currentClipTimestamp() != beforeStamp ||
                         (!allowBackgroundPush && (!visible || visibilityGeneration != requestVisibility))) return
-                    lastReceivedImageSha256 = img.sha256
                     clipboardManager.copyReceivedImageToSystemClipboard(saved)
                     lastObservedImageRevision = currentClipTimestamp()
                     media.acknowledgeItem(img.sha256)
@@ -277,6 +279,7 @@ class ClipboardSyncBridge(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            if (requestGen == localChangeGeneration) pulls.request(allowBackgroundPush)
             mediaFailed(error)
         }
     }
@@ -292,7 +295,7 @@ class ClipboardSyncBridge(
 
     fun start() {
         if (worker != null) return
-        session = ClipboardSyncSession(plugin, port, SystemClock::elapsedRealtime, reportFailure = failure@{ error ->
+        session = ClipboardSyncSession(plugin, port, nowMs, reportFailure = failure@{ error ->
             if (error is WindowsSecureTransport.SyncPaused) return@failure
             // Do not log clipboard text, URL, credentials or exception payloads.
             val transfer = error as? WindowsSecureTransport.TransferFailure
@@ -304,7 +307,7 @@ class ClipboardSyncBridge(
             failing = true
         }, maxTextBytes = maxTextBytes.takeIf { it > 0 } ?: Int.MAX_VALUE,
             allowPush = { (plugin as? WindowsSecureTransport)?.let { it.sendAllowed || it.hasOthers } != false },
-            reportSuccess = { failing = false; lastContactAt = SystemClock.elapsedRealtime() },
+            reportSuccess = { failing = false; lastContactAt = nowMs() },
             // 推送失败只在 30 秒、2 分钟、10 分钟后各重试一次，之后等下次亮屏打开键盘或复制新内容。
             retryDelaysMs = if (mesh) longArrayOf(30_000, 120_000, 600_000) else null)
         systemClipboard.addPrimaryClipChangedListener(listener)
@@ -318,38 +321,47 @@ class ClipboardSyncBridge(
             pollingWatch = scope.launch { WindowsDevices.needsPolling.collect { wake.trySend(Unit) } }
         } else if (imagePlugin != null) {
             // 优先建立 WebSocket 实时推送通道；断线时自动指数退避重连，并降级为低频 HTTP 轮询。
+            pollingWatch = scope.launch { imagePlugin.pushConnected.collect { wake.trySend(Unit) } }
             imagePlugin.startPush {
                 scope.launch {
-                    pushRequested = true
-                    mediaRetryAt = 0L
+                    pulls.request(fromPush = true)
                     wake.trySend(Unit)
                 }
             }
         }
         worker = scope.launch {
             while (isActive) {
-                val now = SystemClock.elapsedRealtime()
-                val periodic = visible && polling && (lastPullAt == Long.MIN_VALUE || now - lastPullAt >= pollInterval)
-                val fromPush = pushRequested
-                val pull = fromPush || (visible && (requested || periodic))
+                val now = nowMs()
+                val foreground = visible && (requested || (polling &&
+                    (lastPullAt == Long.MIN_VALUE || now - lastPullAt >= pollInterval)))
                 val requestVisibility = visibilityGeneration
                 requested = false
-                pushRequested = false
-                if (pull) lastPullAt = now
                 if (imagePlugin != null) {
+                    if (foreground) pulls.request(fromPush = false)
                     session?.pump { false }
-                    pumpMediaChannel(pull, allowBackgroundPush = fromPush, requestVisibility = requestVisibility)
+                    pumpMediaChannel()
                 } else {
-                    session?.pump { pull && visible && visibilityGeneration == requestVisibility &&
+                    if (foreground) lastPullAt = now
+                    session?.pump { foreground && visible && visibilityGeneration == requestVisibility &&
                         (plugin as? WindowsSecureTransport)?.receiveAllowed != false }
                 }
                 val textBackoff = session?.retryInMs ?: 0L
-                val mediaBackoff = if (imagePlugin != null) (mediaRetryAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L) else 0L
+                val mediaBackoff = if (imagePlugin != null) (mediaRetryAt - nowMs()).coerceAtLeast(0L) else 0L
                 val backoff = maxOf(textBackoff, mediaBackoff)
                 val wait = when {
+                    imagePlugin != null -> {
+                        val nextPoll = fallbackDelay(nowMs(), lastPullAt, pollInterval,
+                            visible, imagePlugin.isPushActive)
+                        when {
+                            session?.hasPendingPush == true || pendingImage != null -> maxOf(5_000L, backoff)
+                            imageLoadJob?.isActive == true -> null // completion sends wake
+                            pulls.pending(visible) -> mediaBackoff.coerceAtLeast(1L)
+                            else -> nextPoll?.coerceAtLeast(mediaBackoff)
+                        }
+                    }
                     backoff > MAX_TIMER_MS -> null
                     visible && polling -> maxOf(pollInterval, backoff)
-                    session?.hasPendingPush == true || pendingImage != null -> maxOf(5_000L, backoff)
+                    session?.hasPendingPush == true -> maxOf(5_000L, backoff)
                     else -> null
                 }
                 if (wait == null) wake.receive() else withTimeoutOrNull(wait) { wake.receive() }
@@ -362,7 +374,7 @@ class ClipboardSyncBridge(
         visible = shown
         visibilityGeneration++
         if (shown) {
-            val now = SystemClock.elapsedRealtime()
+            val now = nowMs()
             // 键盘收起时系统常把输入法冻住，复制的监听可能没送到（#360「平时不咋同步」）。
             // 打开键盘时补看一眼：只看复制时间，换了才读内容；已经看过的同一条不会重复推。
             observeLocalClipboard()
@@ -379,7 +391,7 @@ class ClipboardSyncBridge(
                         runCatching { imagePlugin.checkPushAlive() }.getOrDefault(false)
                     }
                     if (!pushLive && visible) {
-                        val checkNow = SystemClock.elapsedRealtime()
+                        val checkNow = nowMs()
                         if (checkNow >= mediaRetryAt &&
                             (lastPullAt == Long.MIN_VALUE || checkNow - lastPullAt >= FALLBACK_OPEN_THROTTLE_MS)
                         ) {
@@ -408,7 +420,7 @@ class ClipboardSyncBridge(
         imagePlugin?.stopPush()
         pushCheckJob?.cancel()
         pushCheckJob = null
-        pushRequested = false
+        pulls.clear()
         imageLoadJob?.cancel()
         imageLoadJob = null
         pendingImage = null

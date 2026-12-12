@@ -1,6 +1,5 @@
 package com.kingzcheung.xime.update
 
-import com.kingzcheung.xime.model.DownloadMirrors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -10,7 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-/** 一个已公开的 Android 正式版（来自 GitHub 或魔搭上的同一份副本）。 */
+/** MyCyIME 在 GitHub 发布的 Android 正式版。 */
 data class AppRelease(
     val version: String,
     val tag: String,
@@ -34,40 +33,16 @@ data class AppReleaseAsset(
     val url: String,
     val sizeBytes: Long,
     val sha256: String?,
-    /** [url] 下不动时依次换的线路；只在有 sha256 时使用，下载后照样校验。 */
-    val mirrors: List<String> = emptyList(),
 )
 
-/**
- * 不需要自己的服务器：版本信息直接取 GitHub Releases。
- * 同一个仓库里还有 Windows 版（windows-日期）和模型（models）的发布，只认 x.y.z 标签；草稿和预发布不算。
- *
- * 国内常连不上 GitHub：发布时 scripts/store/sync_modelscope.py app 把同一版安装包传到魔搭 app/<版本>/，
- * 再写 app/releases.json（格式和 GitHub 发布列表相同，只有最新一版）。两边的安装包逐字节相同。
- */
+/** The fork has a dedicated signer and publishes APKs only on GitHub. */
 object AppUpdateCatalog {
-    const val RELEASES_API = "https://api.github.com/repos/Cyletix/CyIME/releases?per_page=30"
-    const val RELEASES_PAGE = "https://github.com/Cyletix/CyIME/releases"
-    const val MODELSCOPE_RELEASES = DownloadMirrors.CYIME_MODELSCOPE + "app/releases.json"
-    const val MODELSCOPE_PAGE = "https://www.modelscope.cn/models/Cyletix/cyime-model/files"
-
-    fun releasesPage(domestic: Boolean): String = if (domestic) MODELSCOPE_PAGE else RELEASES_PAGE
-
-    fun githubAssetUrl(tag: String, name: String) = "https://github.com/Cyletix/CyIME/releases/download/$tag/$name"
-
-    fun modelscopeAssetUrl(tag: String, name: String) = DownloadMirrors.CYIME_MODELSCOPE + "app/$tag/$name"
-
-    /** 给安装包补上另一边的同名文件作备用线路。 */
-    fun withMirror(release: AppRelease, fromModelScope: Boolean): AppRelease {
-        fun mirrored(asset: AppReleaseAsset?): AppReleaseAsset? = asset?.let {
-            val other = if (fromModelScope) githubAssetUrl(release.tag, it.name) else modelscopeAssetUrl(release.tag, it.name)
-            it.copy(mirrors = (it.mirrors + other).filter { url -> url != it.url }.distinct())
-        }
-        return release.copy(asset = mirrored(release.asset), otherEdition = mirrored(release.otherEdition))
-    }
+    private const val REPO = "66Leo66/MyCyIME"
+    const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page=30"
+    const val RELEASES_PAGE = "https://github.com/$REPO/releases"
 
     /** 安装包名带 -full 的是完整版（内置模型）。 */
-    fun isFullEdition(asset: AppReleaseAsset): Boolean = apkName.find(asset.name)?.groupValues?.get(1) == "-full"
+    fun isFullEdition(asset: AppReleaseAsset): Boolean = apkName.find(asset.name)?.groupValues?.get(2) == "-full"
 
     /**
      * F-Droid 和用它仓库的客户端。从这些商店装的包由商店推送更新：F-Droid 收录规则不许应用绕过商店自己下载安装新版，
@@ -83,9 +58,8 @@ object AppUpdateCatalog {
 
     fun isStoreInstaller(installer: String?): Boolean = installer in STORE_INSTALLERS
 
-    private val androidTag = Regex("""^v?(\d+\.\d+\.\d+)$""")
-    // CyIME-1.14.156-arm64-v8a.apk / CyIME-1.14.156-full-arm64-v8a.apk（1.14.72 里的完整版文件名是 1.14.73）。
-    private val apkName = Regex("""^CyIME-\d+(?:\.\d+)*(-full)?-(.+)\.apk$""")
+    private val androidTag = Regex("""^v?(\d+\.\d+\.\d+(?:\.\d+)?)$""")
+    private val apkName = Regex("""^MyCyIME-(\d+\.\d+\.\d+(?:\.\d+)?)(-full)?-([a-zA-Z0-9_-]+)\.apk$""")
     private val json = Json { ignoreUnknownKeys = true }
 
     fun parseVersion(text: String): List<Int> =
@@ -128,15 +102,17 @@ object AppUpdateCatalog {
         if (release.flag("draft") || release.flag("prerelease")) return null
         val tag = release.text("tag_name") ?: return null
         val version = androidTag.find(tag)?.groupValues?.get(1) ?: return null
-        val page = release.text("html_url") ?: "$RELEASES_PAGE/tag/$tag"
+        val page = "$RELEASES_PAGE/tag/$tag"
         val assets = runCatching { release["assets"]?.jsonArray }.getOrNull().orEmpty()
             .mapNotNull { it as? JsonObject }
             .mapNotNull { asset ->
                 val name = asset.text("name") ?: return@mapNotNull null
                 val match = apkName.find(name) ?: return@mapNotNull null
-                val url = asset.text("browser_download_url") ?: return@mapNotNull null
+                if (match.groupValues[1] != version) return@mapNotNull null
+                val url = "$RELEASES_PAGE/download/$tag/$name"
+                if (asset.text("browser_download_url") != url) return@mapNotNull null
                 val sha = asset.text("digest")?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase()
-                Triple(match.groupValues[1] == "-full", match.groupValues[2], AppReleaseAsset(name, url, asset.number("size") ?: 0L, sha))
+                Triple(match.groupValues[2] == "-full", match.groupValues[3], AppReleaseAsset(name, url, asset.number("size") ?: 0L, sha))
             }
         fun pick(edition: Boolean): AppReleaseAsset? = (abis + "universal").firstNotNullOfOrNull { abi ->
             assets.firstOrNull { it.first == edition && it.second == abi }?.third
@@ -156,5 +132,5 @@ object AppUpdateCatalog {
 
     /** 下载目录里留下的安装包名对应的版本；用来清掉已经装上的旧包。 */
     fun versionOfApk(fileName: String): String? =
-        Regex("""^CyIME-(\d+(?:\.\d+)*)""").find(fileName)?.groupValues?.get(1)
+        apkName.matchEntire(fileName.removeSuffix(".part"))?.groupValues?.get(1)
 }

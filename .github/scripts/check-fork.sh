@@ -2,6 +2,7 @@
 set -euo pipefail
 # The complete upstream test suite is also available from test.yml.
 tests=(
+  ClipboardSyncBridgeTest AppUpdateCatalogTest
   WeTypeClientSyncTest WeTypeProtocolTest WeTypeWebSocketTest ClipboardRelayTest
   ClipboardBarObserverTest ClipboardBarSuggestionTest ClipboardCapsuleWidthsTest
   ClipboardImagePreviewStateTest ClipboardPreviewTextTest InstallIntegrityTest

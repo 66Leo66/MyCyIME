@@ -5,33 +5,12 @@ import android.content.pm.PackageManager
 import com.kingzcheung.xime.BuildConfig
 import java.security.MessageDigest
 
-/**
- * 安装包自检（用户 11-02：防止别人拿代码改了再发）。
- *
- * 系统装 APK 时已经核对过每个文件都没被动过，改了内容就必须重新签名；别人没有作者的签名密钥，
- * 只能换成自己的。所以这里只看装着的这个包是谁签的：不是作者那把就提示。
- *
- * 防得住：拆包改代码、加广告或偷字后重新签名再发的包，以及别人用源码自己编了换签名的包。
- * 防不住：改包的人同时把这段检查删掉；系统本身被改（root、改过的系统）。所以还要靠只从官方下载页下载。
- *
- * 代价：进程启动后在后台读一次签名、算一次 SHA-256（约 1 KB 证书），不到 5 ms，结果缓存，打字时不经过。
- * 没有开关，不进 perf_costs.json 那张按开关登记的表。
- *
- * 2026-12-02：自建密钥编的包每次都被判成 [Result.FOREIGN]、设置页每次都弹提示（用户要求去掉），
- * [com.kingzcheung.xime.security.InstallIntegrityWarning] 已不再从 MainActivity 调用。
- * 检测逻辑和单测都留着，以后要再启用直接调一次就行。
- */
+/** Identify the MyCyIME release signer. Android still enforces installation and update signatures. */
 object InstallIntegrity {
-
-    /**
-     * 作者发布用的签名证书 SHA-256。公开版、好友包、老人包、CI 构建都是这一把（2026-09-22 生成，永不更换，
-     * 换了老用户就无法覆盖升级）。以后 F-Droid 等商店若用自己的密钥重签，把它的证书加到这里。
-     */
-    internal val OFFICIAL_CERTS: Set<String> = setOf(
-        "e0d419cbfc7715e0be5bd98e7e5a26ab7d147a67b15d0961797197e6c76c05e2",
+    internal val OFFICIAL_CERTS = setOf(
+        "e68713acf71a3c08f06f85203f122b31070aca93cf2c0b50698cd136dd74a17c",
     )
-
-    const val DOWNLOAD_URL = "https://github.com/Cyletix/CyIME/releases"
+    const val DOWNLOAD_URL = com.kingzcheung.xime.update.AppUpdateCatalog.RELEASES_PAGE
 
     enum class Result {
         /** 作者签名。 */

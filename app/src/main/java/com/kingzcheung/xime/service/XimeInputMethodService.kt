@@ -1520,9 +1520,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             delay(5_000)
             runCatching { FileLogger.w("InputInventory", InputInventory.describe(this@XimeInputMethodService)) }
         }
-        // 安装包不是作者签名的就提示一次（每个进程一次）；读签名放后台，不拖慢键盘启动。
-        // 2026-12-02 用户要求去掉这个 toast：自建包用的不是作者密钥，每次启用输入法都弹一次。
-        // InstallIntegrity 的检测和单测都留着，要在别处用直接调。
+        serviceScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                com.kingzcheung.xime.security.InstallIntegrity.check(this@XimeInputMethodService)
+            }
+            if (result == com.kingzcheung.xime.security.InstallIntegrity.Result.FOREIGN) {
+                Toast.makeText(this@XimeInputMethodService, "MyCyIME 签名不匹配，请确认安装包来源", Toast.LENGTH_LONG).show()
+            }
+        }
         // 允许 IME 窗口绘制到摄像头挖孔/刘海区域（横屏时背景覆盖全屏）
         window.window?.attributes?.layoutInDisplayCutoutMode =
             android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -4836,7 +4841,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
             clipboardManager.refreshClipboard()
             // 「候选栏显示刚复制的内容」关掉时只剩验证码，图片也不冒出来。
             val showCopied = com.kingzcheung.xime.clipboard.clipboardShowsInCandidateBar(this)
-            recentClipboardItemsState.value = clipboardManager.getRecentItems(30, includeCopied = showCopied).take(1)
+            recentClipboardItemsState.value = clipboardManager.recentBarPreview(showCopied)
             val recentImage = clipboardManager.images.preview.value?.takeIf { showCopied && it.timestamp >= (recentClipboardItemsState.value.maxOfOrNull { item -> item.timestamp } ?: 0) }
             // 将最近剪切板内容显示在候选栏。没有可显示的就不标成「在显示剪贴板」：以前一律标上，
             // 回到输入框（微信退出聊天再进来）第一下退格只去收起这个看不见的剪贴板，不删字（用户 11-01）。
@@ -4872,7 +4877,7 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
     private suspend fun collectClipboardSuggestions() {
         combine(clipboardManager.clipboardItems, clipboardManager.verificationCode, clipboardManager.images.preview) { _, _, _ -> Unit }.collect {
             val showCopied = com.kingzcheung.xime.clipboard.clipboardShowsInCandidateBar(this@XimeInputMethodService)
-            val items = clipboardManager.getRecentItems(30, includeCopied = showCopied).take(1)
+            val items = clipboardManager.recentBarPreview(showCopied)
             if (!canShowClipboardSuggestions(candidateState.value.isComposing,
                     candidateState.value.pendingEnglishText, inputCommands.hasPendingCommands)) return@collect
             val image = clipboardManager.images.preview.value?.takeIf { showCopied && it.timestamp >= (items.maxOfOrNull { item -> item.timestamp } ?: 0) }

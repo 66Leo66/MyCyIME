@@ -61,7 +61,8 @@ class ClipboardManager private constructor(private val context: Context) {
         /** Saving the copy of 收藏 waits this long after the last change (a multi-select fixes many at once). */
         private const val KEPT_SAVE_DELAY_MS = 500L
 
-        private const val PREFS_NAME = "clipboard_prefs"
+        internal const val PREFS_NAME = "clipboard_prefs"
+        internal const val PRIVATE_REVISION = "sync_private_clip_revision"
         private const val KEY_CLIPBOARD_ITEMS = "clipboard_items"
         private const val KEY_QUICK_SEND_ITEMS = "quick_send_items"
         private const val KEY_HISTORY_DEDUPED = "history_deduped_v1"
@@ -233,6 +234,12 @@ class ClipboardManager private constructor(private val context: Context) {
                     clipData.description.label != RECEIVED_CLIP_LABEL
                 // A clip copied in a password field (or incognito) stays private: re-reading it within
                 // the next 30 s from a normal field once saved it to history.
+                // Sync can be enabled or restarted after this private copy was made.
+                val revision = clipData.description.timestamp
+                if (revision != 0L && (privateNow || privacy == ClipPrivacy.SECRET ||
+                        (live && com.kingzcheung.xime.settings.IncognitoState.active))) {
+                    prefs.edit().putLong(PRIVATE_REVISION, revision).apply()
+                }
                 if (privateNow) privateClips.remember(clipKey)
                 if (privacy == ClipPrivacy.SECRET) secretClips.remember(clipKey)
                 if (incognitoCopy) noticeIncognitoCopy()
@@ -1127,6 +1134,9 @@ class ClipboardManager private constructor(private val context: Context) {
             clipData.getItemAt(0).text?.toString()
         } else null
     }
+
+    fun recentBarPreview(includeCopied: Boolean): List<ClipboardItem> =
+        getRecentItems(30, includeCopied = includeCopied).take(1)
 
     fun getRecentItems(seconds: Int = 30, includeCopied: Boolean = true): List<ClipboardItem> {
         val now = System.currentTimeMillis()

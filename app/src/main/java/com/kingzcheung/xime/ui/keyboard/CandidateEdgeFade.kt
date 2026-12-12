@@ -89,3 +89,7 @@ internal fun candidateEdgeFadeWidthPx(rowWidthPx: Float, fadeWidthPx: Float): Fl
  */
 internal fun candidateEdgeFadeVisible(enabled: Boolean, rowWidthPx: Float, fadeWidthPx: Float): Boolean =
     enabled && candidateEdgeFadeWidthPx(rowWidthPx, fadeWidthPx) > 0f
+
+/** Padding can extend beyond the viewport while the final label is still completely readable. */
+internal fun candidateTailClipped(lastIndex: Int, count: Int, itemEnd: Int, padding: Int, viewportEnd: Int): Boolean =
+    lastIndex < count - 1 || itemEnd - padding > viewportEnd

@@ -10,6 +10,14 @@ import org.junit.Test
  * 只测纯几何：淡出多宽、什么时候该画。
  */
 class CandidateEdgeFadeTest {
+    @Test fun scrollEndAndPaddingDoNotObscureTheLastWord() {
+        assertFalse(candidateTailClipped(2, 3, 275, 4, 300))
+        assertFalse(candidateTailClipped(2, 3, 304, 4, 300))
+        assertTrue(candidateTailClipped(2, 3, 305, 4, 300))
+        assertTrue(candidateTailClipped(0, 1, 400, 4, 300))
+        assertTrue(candidateTailClipped(1, 3, 280, 4, 300))
+    }
+
 
     @Test fun fadeWidthIsTheConfiguredWidthWhenTheRowIsWideEnough() {
         assertEquals(44f, candidateEdgeFadeWidthPx(rowWidthPx = 600f, fadeWidthPx = 44f), 0f)

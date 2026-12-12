@@ -50,6 +50,32 @@ class KeySettingsBackupTest {
         KeysConfigHelper.loadConfig(app)
     }
 
+    @Test fun punctuationAndPriorGBindingsSurviveBackupAndRestore() {
+        val prefs = SettingsPreferences.getPrefsPublic(app)
+        val left = com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation.PREDICTION
+        prefs.edit().putString("english_left_punctuation", left.id).putBoolean("qwerty_comma_key", false).apply()
+        for (en in listOf(true, false)) {
+            PunctuationKeySymbols.save(app, en, mapOf("right.primary" to if (en) "!" else "！"))
+            val before = mapOf("g.up" to if (en) "paste" else "copy", "x.down" to "undo")
+            QwertySwipeSymbols.save(app, en, emptyMap(), before)
+            val preset = LetterSwipeBindings.withCursorPreset(before)
+            QwertySwipeSymbols.save(app, en, emptyMap(), preset)
+            QwertySwipeSymbols.save(app, en, emptyMap(), preset + ("z.up" to "cut"))
+        }
+        val plan = KeySettingsBackup.decode(KeySettingsBackup.encode(app))
+        prefs.edit().clear().commit()
+        KeySettingsBackup.apply(app, plan)
+        assertEquals(left, com.kingzcheung.xime.ui.keyboard.EnglishLeftPunctuation.read(app))
+        assertFalse(prefs.getBoolean("qwerty_comma_key", true))
+        for (en in listOf(true, false)) {
+            assertEquals(if (en) "!" else "！", PunctuationKeySymbols.load(app, en)["right.primary"])
+            val restored = LetterSwipeBindings.restoreCursorBindings(app, en, LetterSwipeBindings.load(app, en))
+            assertEquals(mapOf("g.up" to if (en) "paste" else "copy", "x.down" to "undo", "z.up" to "cut"), restored)
+            QwertySwipeSymbols.save(app, en, emptyMap(), restored)
+            assertFalse(prefs.contains(LetterSwipeBindings.previousCursorKey(en)))
+        }
+    }
+
     /** T01 · 中英文全部十二套角标：各套配置互不覆盖，恢复后逐套读取与实时手势一致。 */
     @Test
     fun t01_allTwelveVariantsRoundTripIndependently() {

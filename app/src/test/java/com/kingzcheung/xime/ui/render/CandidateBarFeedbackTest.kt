@@ -195,9 +195,9 @@ class CandidateBarFeedbackTest {
         rule.waitForIdle()
         // 联想（用户 12-02 定）：左边「<」关联想，最右是「×」也关联想；
         // 点掉之后回到空闲，同一格才变成收起键盘。联想词没有「展开候选」这回事。
-        // 两个键读屏说明不同（左边「关闭联想」，右边「关闭联想并收起键盘」），免得读屏念出两个一样的。
+        // 两个键读屏说明不同（左边「关闭联想」，右边「关闭联想，保留键盘」），免得读屏念出两个一样的。
         assertEquals(1, count("关闭联想"))
-        assertEquals(1, count("关闭联想并收起键盘"))
+        assertEquals(1, count("关闭联想，保留键盘"))
         assertEquals(1, countTag("association-cancel"))
         assertEquals(0, countTag("association-cancel-cross"))
         assertEquals(0, count("取消输入"))

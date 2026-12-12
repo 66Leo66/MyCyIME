@@ -23,7 +23,7 @@ also publishes a release. Tag only reviewed commits. Rerunning a job keeps
 the same version code. Use a fresh run for a new build.
 
 The APK targets **arm64-v8a** and downloads models on demand. The app still uses
-the CyIME package ID and upstream update feed. Get fork updates from
+the CyIME package ID and checks for updates from
 [MyCyIME Releases](https://github.com/66Leo66/MyCyIME/releases).
 The fork has a dedicated signing key. Before switching from a differently
 signed build, export settings and dictionaries, switch to another keyboard

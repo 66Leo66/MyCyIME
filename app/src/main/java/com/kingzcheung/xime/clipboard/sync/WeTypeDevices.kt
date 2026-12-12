@@ -83,9 +83,6 @@ object WeTypeDevices {
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
 
-    private val _pushConnected = MutableStateFlow(false)
-    val pushConnected = _pushConnected.asStateFlow()
-
     private var pairingJob: Job? = null
     private var activeCancelCode: String? = null
     private var activeCancelBindId: String? = null
@@ -129,8 +126,7 @@ object WeTypeDevices {
             store = store,
             imageCache = cache,
             onGroupObserved = { observed -> updateObservedGroup(observed) },
-            onPushConnectionChanged = { connected ->
-                _pushConnected.value = connected
+            onPushConnectionChanged = {
                 if (_pairingUi.value == WeTypePairingUi.Idle && _paired.value) {
                     _status.value = currentIdleStatus()
                 }
@@ -153,7 +149,10 @@ object WeTypeDevices {
             _localDeviceName.value = defaultDeviceName()
             _localUin.value = 0L
         }
-        val cached = loadCachedGroup()
+        val cached = if (identity == null) {
+            prefs.edit().remove(KEY_GROUP_CACHE).apply()
+            null
+        } else loadCachedGroup()
         if (identity != null && identity.uin > 0L && cached != null && isGroupPaired(cached, identity.uin)) {
             _group.value = cached
             _paired.value = true
@@ -196,7 +195,7 @@ object WeTypeDevices {
                             activeCancelBindId = null
                             _pairingUi.value = WeTypePairingUi.Idle
                             _error.value = null
-                            activateAfterPairing(result.group)
+                            updateObservedGroup(result.group)
                             return@launch
                         }
                         WeTypeJoinPollResult.Cancelled -> {
@@ -310,7 +309,7 @@ object WeTypeDevices {
                 val group = client.confirmIssuedPairing(bindId)
                 activeCancelCode = null
                 _pairingUi.value = WeTypePairingUi.Idle
-                activateAfterPairing(group)
+                updateObservedGroup(group)
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -412,14 +411,6 @@ object WeTypeDevices {
         }
     }
 
-    private fun activateAfterPairing(group: WeTypeGroup) {
-        updateObservedGroup(group)
-        if (::appContext.isInitialized) {
-            SettingsPreferences.setClipboardSyncPluginId(appContext, ID)
-            SettingsPreferences.setClipboardSyncEnabled(appContext, true)
-        }
-    }
-
     private fun updateObservedGroup(group: WeTypeGroup?) {
         val own = client.currentState()?.uin ?: _localUin.value
         _group.value = group
@@ -447,7 +438,7 @@ object WeTypeDevices {
     private fun pairedSummary(group: WeTypeGroup, ownUin: Long): String {
         val peers = group.devices.filter { it.uin != ownUin }
         val names = peers.joinToString("、") { it.name }.ifEmpty { "${peers.size} 台设备" }
-        val mode = if (_pushConnected.value) " · 实时推送" else ""
+        val mode = if (client.pushConnected.value) " · 实时推送" else ""
         return "已配对 $names$mode"
     }
 
@@ -468,14 +459,18 @@ object WeTypeDevices {
             )
         }
         val root = JSONObject().put("id", group.id).put("devices", arr)
-        prefs.edit().putString(KEY_GROUP_CACHE, root.toString()).apply()
+        // Device names and account identifiers deserve the same protection as the identity.
+        val encrypted = runCatching { SecureValueCipher.encrypt(root.toString()) }.getOrNull()
+        prefs.edit().putString(KEY_GROUP_CACHE, encrypted).apply()
     }
 
     private fun loadCachedGroup(): WeTypeGroup? {
         if (!::appContext.isInitialized) return null
         val raw = prefs.getString(KEY_GROUP_CACHE, null) ?: return null
         return runCatching {
-            val root = JSONObject(raw)
+            // Migrate the old plaintext cache on first read.
+            val legacy = raw.startsWith("{")
+            val root = JSONObject(if (legacy) raw else SecureValueCipher.decrypt(raw) ?: return null)
             val id = root.getLong("id")
             val arr = root.getJSONArray("devices")
             val devices = (0 until arr.length()).map { i ->
@@ -487,8 +482,11 @@ object WeTypeDevices {
                     supportsFileTransfer = obj.optBoolean("support_file_transfer", false),
                 )
             }
-            WeTypeGroup(id, devices)
-        }.getOrNull()
+            WeTypeGroup(id, devices).also { if (legacy) saveCachedGroup(it) }
+        }.getOrElse {
+            prefs.edit().remove(KEY_GROUP_CACHE).apply()
+            null
+        }
     }
 
     private fun defaultDeviceName(): String {

@@ -1213,10 +1213,10 @@ fun KeyboardLayout(
                             japanese = LocalKeyboardPunctuation.current?.japanese == true),
                         customPunctuation)
                     // A saved symbol must not displace a different key occupying the same slot.
-                    val leftPunctuation = customLeft.takeIf { englishLeft == EnglishLeftPunctuation.COMMA }
-                    val rightPunctuation = customRight.takeUnless { zhuyinAligned }
+                    val leftPunctuation = customLeft.takeIf { commaOnLeft }
+                    val rightPunctuation = customRight.takeIf { periodOnRight }
                     // 左侧这一格实际被什么占着：标点键，或英文键盘上放过来的联想开关。
-                    val predictionOnLeft = englishLeft == EnglishLeftPunctuation.PREDICTION && bottomPrefs.qwertyCommaKey
+                    val predictionOnLeft = englishLeft == EnglishLeftPunctuation.PREDICTION
                     val leftOccupied = leftPunctuation != null || predictionOnLeft
                     val punctuationCount = (if (leftOccupied) 1 else 0) + (if (rightPunctuation != null) 1 else 0)
                     val zhuyinBottomKeyWeight = bottom.punctuation * com.kingzcheung.xime.service.ZhuyinKeys.ALIGNED_BOTTOM_KEY_WEIGHT

@@ -10,6 +10,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -433,8 +435,13 @@ class WeTypeClient internal constructor(
     @Volatile
     private var lastKnownGroup: WeTypeGroup? = null
 
-    val isWebSocketConnected: Boolean
-        get() = activeWs?.isConnected == true
+    private val connection = MutableStateFlow(false)
+    val pushConnected = connection.asStateFlow()
+
+    private fun reportConnection(connected: Boolean) {
+        connection.value = connected
+        onPushConnectionChanged(connected)
+    }
 
     fun currentState(): WeTypeIdentityState? = state
 
@@ -473,7 +480,7 @@ class WeTypeClient internal constructor(
                         sessionKey = null
                         activeWs = ws
                     }
-                    onPushConnectionChanged(true)
+                    reportConnection(true)
                     // Catch up once on connect/reconnect in case peer copied while offline.
                     pushCallback?.invoke()
                     nowMs()
@@ -482,7 +489,7 @@ class WeTypeClient internal constructor(
                     throw c
                 } catch (_: Exception) {
                     ws.close("connect failed")
-                    onPushConnectionChanged(false)
+                    reportConnection(false)
                     withTimeoutOrNull(backoffMs) { wsReconnectWake.receive() }
                     backoffMs = (backoffMs * 2L).coerceAtMost(WS_RECONNECT_MAX_MS)
                     continue
@@ -498,7 +505,7 @@ class WeTypeClient internal constructor(
                         same
                     }
                     ws.close("disconnected")
-                    if (wasActive) onPushConnectionChanged(false)
+                    if (wasActive) reportConnection(false)
                 }
                 if (nowMs() - connectedAt >= WS_STABLE_RESET_MS) {
                     backoffMs = WS_RECONNECT_INITIAL_MS
@@ -516,7 +523,7 @@ class WeTypeClient internal constructor(
         val ws = activeWs
         activeWs = null
         ws?.close("stopped")
-        onPushConnectionChanged(false)
+        reportConnection(false)
     }
 
     /** Verifies live WS health when keyboard opens; nudges reconnect if disconnected and cooldown elapsed. */
@@ -1288,7 +1295,7 @@ class WeTypeClient internal constructor(
                 ws.close("rpc fallback")
                 if (activeWs === ws) {
                     activeWs = null
-                    onPushConnectionChanged(false)
+                    reportConnection(false)
                 }
                 if (sessionKey == null) initializeLocked()
             }

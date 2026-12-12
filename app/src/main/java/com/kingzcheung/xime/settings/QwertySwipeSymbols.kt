@@ -255,8 +255,7 @@ internal object QwertySwipeSymbols {
             val value = values[id]
             if (value == null) edit.remove(prefix + id) else edit.putString(prefix + id, value)
         }
-        if (swipes != null) edit.putStringSet(LetterSwipeBindings.key(english),
-            swipes.map { (slot, value) -> "$slot\t$value" }.toSet())
+        if (swipes != null) LetterSwipeBindings.writeSwipes(SettingsPreferences.getPrefsPublic(context), edit, english, swipes)
         if (follows != null) edit.putStringSet(followKey(english, variant),
             follows.map { (id, on) -> "$id=${if (on) 1 else 0}" }.toSet())
         check(edit.commit()) { "无法保存符号设置" }

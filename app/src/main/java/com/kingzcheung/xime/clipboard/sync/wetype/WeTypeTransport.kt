@@ -20,8 +20,11 @@ class WeTypeTransport(
 
     override val maxImageBytes: Int = WeTypeProtocol.MAX_IMAGE_BYTES
 
-    override val isPushActive: Boolean
-        get() = client.isWebSocketConnected
+    override val pushConnected get() = client.pushConnected
+
+    // Received clips carry an internal label. A genuine new copy, even of identical
+    // content, starts a new revision and must be eligible for upload again.
+    override fun onLocalCopy() = resetLoopGuard()
 
     override suspend fun warmUp() {
         client.warmUp()

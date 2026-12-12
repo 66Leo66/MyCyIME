@@ -15,12 +15,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 设置每次打开时，装的不是作者签名的包就弹这一框；点哪个按钮都只关这一次。
- *
- * 2026-12-02 用户要求去掉这个提示，MainActivity 里已不再调用（自建包不是作者密钥，每次都弹）。
- * 框本身留着：文案和按钮都在，想恢复就在 MainActivity 调一次；[InstallIntegrity] 的检测和单测也都还在。
- */
+/** Shown only for release builds signed outside the MyCyIME signing lineage. */
 @Composable
 fun InstallIntegrityWarning() {
     val context = LocalContext.current.applicationContext
@@ -33,13 +28,13 @@ fun InstallIntegrityWarning() {
     AlertDialog(
         onDismissRequest = { dismissed = true },
         properties = DialogProperties(dismissOnClickOutside = false),
-        title = { Text("非官方安装包") },
-        text = { Text("当前安装包未经官方签名，可能已被修改。输入法可读取输入内容，请卸载此版本并从官方下载页重新安装 CyIME。") },
+        title = { Text("MyCyIME 签名不匹配") },
+        text = { Text("当前安装包的签名与 MyCyIME 发布版本不同。输入法可以读取输入内容，请确认来源可信。") },
         confirmButton = {
             TextButton(onClick = {
                 dismissed = true
                 runCatching { uriHandler.openUri(InstallIntegrity.DOWNLOAD_URL) }
-            }) { Text("去下载") }
+            }) { Text("查看 MyCyIME 发布页") }
         },
         dismissButton = {
             TextButton(onClick = { dismissed = true }) { Text("知道了") }

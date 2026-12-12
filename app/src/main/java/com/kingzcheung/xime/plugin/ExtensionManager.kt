@@ -263,7 +263,10 @@ object ExtensionManager {
         val wetype = com.kingzcheung.xime.clipboard.sync.WeTypeDevices
         val builtins = buildList {
             if (native.paired.value != null) add(native.ID to native.transport)
-            if (wetype.isReadyForSync()) add(wetype.ID to wetype.transport)
+            // Pairing alone must never make WeType a fallback when a different service disappears.
+            if (SettingsPreferences.getClipboardSyncPluginId(context) == wetype.ID && wetype.isReadyForSync()) {
+                add(wetype.ID to wetype.transport)
+            }
         }
         return builtins + getClipboardSyncPlugins().mapNotNull { plugin ->
             val pluginId = getPluginId(plugin)

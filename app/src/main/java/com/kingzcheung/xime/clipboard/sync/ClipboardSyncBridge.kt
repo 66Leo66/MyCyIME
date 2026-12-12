@@ -143,7 +143,7 @@ class ClipboardSyncBridge(
         pendingImage = null
         localChangeGeneration++
         session?.localChanged(SyncClipboardSnapshot(null, stamp, sensitive = suppress))
-        if (suppress || desc == null) return
+        if (suppress) return
         imagePlugin.onLocalCopy()
         val hasImageMime = (0 until desc.mimeTypeCount).any {
             val mime = desc.getMimeType(it)

@@ -98,6 +98,9 @@ android {
         // Robolectric 渲染测试（如候选栏两端按钮对比图）需要真实资源与 assets。
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            if (System.getenv("GITHUB_ACTIONS") == "true") {
+                it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            }
             it.maxHeapSize = "2g"
             it.forkEvery = 80L
         }

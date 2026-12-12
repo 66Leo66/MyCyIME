@@ -117,7 +117,10 @@ val downloadOnnx by tasks.registering {
 
         // 1. 下载官方 AAR（含 4 ABI 的 libonnxruntime.so，内置 CPU + NNAPI EP）
         val aar = File(buildDir, "onnxruntime-android-${onnxVersion}.aar")
-        if (!downloadWithMirrors(listOf(onnxAarUrl), aar, buildDir, "onnxruntime-android AAR")) {
+        val sources = if (System.getenv("GITHUB_ACTIONS") == "true") {
+            listOf(onnxAarUrl.replace("repo1.maven.org", "maven-central.storage-download.googleapis.com"), onnxAarUrl)
+        } else listOf(onnxAarUrl)
+        if (!downloadWithMirrors(sources, aar, buildDir, "onnxruntime-android AAR")) {
             throw GradleException("Failed to download ONNX Runtime Android AAR: $onnxAarUrl")
         }
         println("AAR downloaded: ${aar.length()} bytes")

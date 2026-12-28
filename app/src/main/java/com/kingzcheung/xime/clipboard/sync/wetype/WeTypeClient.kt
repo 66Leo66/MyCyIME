@@ -3,6 +3,7 @@ package com.kingzcheung.xime.clipboard.sync.wetype
 import com.kingzcheung.xime.clipboard.sync.SyncedClipboardItem
 import com.kingzcheung.xime.clipboard.sync.SyncedImage
 import com.kingzcheung.xime.plugin.core.api.ClipboardProfile
+import com.kingzcheung.xime.plugin.core.sync.ClipboardPushOutcomeUnknown
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -267,6 +268,7 @@ data class WeTypeHttpReply(
     val code: Int,
     val compression: String?,
     val body: ByteArray,
+    val errorCode: Int? = null,
 )
 
 interface WeTypeHttpTransport {
@@ -282,6 +284,7 @@ internal class OkHttpWeTypeTransport : WeTypeHttpTransport {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false) // Never transparently replay a publication after a lost response.
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
@@ -306,8 +309,8 @@ internal class OkHttpWeTypeTransport : WeTypeHttpTransport {
             if (!k.equals("Content-Type", ignoreCase = true)) reqBuilder.header(k, v)
         }
         controlClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val raw = readBounded(resp.body.source(), WeTypeProtocol.MAX_CONTROL_BYTES)
-            WeTypeHttpReply(resp.code, resp.header("Kb-CompressionType"), raw)
+            val raw = if (resp.isSuccessful) readBounded(resp.body.source(), WeTypeProtocol.MAX_CONTROL_BYTES) else ByteArray(0)
+            WeTypeHttpReply(resp.code, resp.header("Kb-CompressionType"), raw, resp.header("Kb-ErrCode")?.toIntOrNull())
         }
     }
 
@@ -348,10 +351,14 @@ internal class OkHttpWeTypeTransport : WeTypeHttpTransport {
 sealed class WeTypeError(message: String) : IllegalStateException(message) {
     class NotConfigured : WeTypeError("尚未初始化微信输入法身份")
     class NotPaired : WeTypeError("尚未配对其他设备")
-    class Http(val status: Int) : WeTypeError("微信输入法服务请求失败（HTTP $status）")
+    class Http(val status: Int, val stage: String = "API", val errorCode: Int? = null) : WeTypeError(
+        "微信输入法服务请求失败（$stage，HTTP $status${errorCode?.let { "，Kb-ErrCode=$it" }.orEmpty()}）"
+    )
     class CosHttp(val status: Int) : WeTypeError("微信输入法云存储请求失败（HTTP $status）")
     class Business(val command: Int, val status: Int) : WeTypeError(businessMessage(command, status))
-    class OutcomeUnknown : WeTypeError("发送结果未确认，请在对端检查后再重试")
+    class OutcomeUnknown(val http: Http? = null) : WeTypeError(
+        "发送结果未确认，请在对端检查后再重试" + (http?.let { "（${it.stage}，HTTP ${it.status}）" } ?: "")
+    ), ClipboardPushOutcomeUnknown
     class Invalid(detail: String) : WeTypeError(detail)
 
     companion object {
@@ -418,6 +425,7 @@ class WeTypeClient internal constructor(
     private val pushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state: WeTypeIdentityState? = store.load()
     private var sessionKey: WeTypeProtocol.ControlKey? = null
+    private var keyExpiryMs = Long.MAX_VALUE
     private var clockOffsetMs: Long = 0L
     private var taskCounter: Long = 1L
 
@@ -469,15 +477,18 @@ class WeTypeClient internal constructor(
                 val connectedAt = try {
                     val newServerKey = ws.connectAndSubscribe(current)
                     mutex.withLock {
-                        val latest = state ?: current
+                        val latest = requireStateLocked()
+                        if (!isActive || latest.uin != current.uin || !ws.isConnected) {
+                            throw WeTypeError.Invalid("推送连接已失效")
+                        }
                         if (latest.serverKey != newServerKey) {
                             val updated = latest.copy(serverKey = newServerKey)
                             store.save(updated)
                             state = updated
                         }
                         // Drop any stale HTTP session key so fallback re-handshakes cleanly if WS drops later.
-                        sessionKey?.wipe()
-                        sessionKey = null
+                        clearHttpSessionLocked()
+                        clockOffsetMs = ws.clockOffsetMs
                         activeWs = ws
                     }
                     reportConnection(true)
@@ -625,8 +636,7 @@ class WeTypeClient internal constructor(
 
     suspend fun resetIdentity() = mutex.withLock {
         stopPushStream()
-        sessionKey?.wipe()
-        sessionKey = null
+        clearHttpSessionLocked()
         clockOffsetMs = 0L
         taskCounter = 1L
         state = null
@@ -642,13 +652,21 @@ class WeTypeClient internal constructor(
 
     /** Pre-warms the ECDH session and HTTP/2 connection so the first keyboard popup pulls in 1 RTT. */
     suspend fun warmUp() = mutex.withLock {
-        if (sessionKey != null) return@withLock
         val current = state ?: store.load() ?: return@withLock
         if (current.uin <= 0L) return@withLock
-        runCatching { initializeLocked() }
+        try {
+            ensureSessionLocked()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // Best effort; the next operation will try again.
+        }
     }
 
-    suspend fun fetchGroup(): WeTypeGroup? = mutex.withLock {
+    suspend fun fetchGroup(refreshSession: Boolean = false): WeTypeGroup? = mutex.withLock {
+        // Manual refresh is a way out even if the server rejected an old session with
+        // an undocumented status. Never throw away the registered device to reconnect.
+        if (refreshSession && activeWs?.isConnected != true) clearHttpSessionLocked()
         ensureSessionLocked()
         val wire = callGroupLocked(filter = 1)
         val group = wire?.let(::decodeGroup)
@@ -710,7 +728,7 @@ class WeTypeClient internal constructor(
             platform = WeTypeProtocol.PLATFORM,
             device = WeTypeWire.Device(name = s.deviceName, platform = WeTypeProtocol.PLATFORM),
         )
-        val resp = WeTypeWire.CodeResponse.decode(apiLocked(WeTypeProtocol.CMD_REQUEST_CODE, req.encode(), retryOnAuthError = true))
+        val resp = WeTypeWire.CodeResponse.decode(apiLocked(WeTypeProtocol.CMD_REQUEST_CODE, req.encode(), retryOnAuthError = false))
         checkBusiness(WeTypeProtocol.CMD_REQUEST_CODE, resp.status)
         val code = WeTypeProtocol.validatePairingCode(resp.code ?: throw WeTypeError.Invalid("服务端未返回配对码"))
         WeTypeIssueSession(code)
@@ -764,7 +782,7 @@ class WeTypeClient internal constructor(
     suspend fun cancelPairing(code: String? = null, bindId: String? = null) = mutex.withLock {
         if (code == null && bindId == null) return@withLock
         val s = state ?: return@withLock
-        if (s.uin == 0L || sessionKey == null) return@withLock
+        if (s.uin == 0L || (sessionKey == null && activeWs?.isConnected != true)) return@withLock
         val req = WeTypeWire.ReleaseBindRequest(
             uin = s.uin,
             platform = WeTypeProtocol.PLATFORM,
@@ -1161,21 +1179,25 @@ class WeTypeClient internal constructor(
             ),
             groupId = groupId,
         )
-        val rawBody = try {
-            apiLocked(WeTypeProtocol.CMD_SEND_CLIPBOARD, req.encode(), retryOnAuthError = false)
+        val resp = try {
+            val raw = apiLocked(WeTypeProtocol.CMD_SEND_CLIPBOARD, req.encode(), retryOnAuthError = false)
+            WeTypeWire.SendClipboardResponse.decode(raw)
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Exception) {
-            throw WeTypeError.OutcomeUnknown()
+        } catch (e: Exception) {
+            throw WeTypeError.OutcomeUnknown(e as? WeTypeError.Http)
         }
-        val resp = WeTypeWire.SendClipboardResponse.decode(rawBody)
+        if (resp.status == null) throw WeTypeError.OutcomeUnknown()
         checkBusiness(WeTypeProtocol.CMD_SEND_CLIPBOARD, resp.status)
         val version = resp.version?.takeIf { it > 0L } ?: throw WeTypeError.OutcomeUnknown()
         WeTypeSendReceipt(groupId, version, traceId)
     }
 
     private suspend fun pairedGroupIdLocked(): Long {
-        val wireGroup = callGroupLocked(filter = 1) ?: throw WeTypeError.NotPaired()
+        val wireGroup = callGroupLocked(filter = 1) ?: run {
+            onGroupObserved(null)
+            throw WeTypeError.NotPaired()
+        }
         val group = decodeGroup(wireGroup)
         onGroupObserved(group)
         val own = requireStateLocked().uin
@@ -1185,16 +1207,32 @@ class WeTypeClient internal constructor(
         return group.id
     }
 
+    private fun clearHttpSessionLocked() {
+        sessionKey?.wipe()
+        sessionKey = null
+        keyExpiryMs = Long.MAX_VALUE
+    }
+
+    private fun disconnectLocked(ws: WeTypeWebSocketSession) {
+        ws.close("renew session")
+        if (activeWs === ws) {
+            activeWs = null
+            reportConnection(false)
+        }
+    }
+
     private suspend fun ensureSessionLocked() {
-        if (activeWs?.isConnected == true) return
-        if (sessionKey == null || (state?.uin ?: 0L) == 0L) {
+        activeWs?.let { ws ->
+            if (ws.isConnected && !ws.expired) return
+            disconnectLocked(ws)
+        }
+        if (sessionKey == null || serverTimestampLocked() >= keyExpiryMs || (state?.uin ?: 0L) == 0L) {
             initializeLocked()
         }
     }
 
     private suspend fun initializeLocked(): WeTypeIdentityState {
-        sessionKey?.wipe()
-        sessionKey = null
+        clearHttpSessionLocked()
         val current = state ?: store.load() ?: throw WeTypeError.NotConfigured()
         state = current
         val identity = WeTypeProtocol.IdentityKey(current.privateKeyHex)
@@ -1249,6 +1287,7 @@ class WeTypeClient internal constructor(
             val updated = current.copy(uin = uin, serverKey = serverKey)
             store.save(updated)
             state = updated
+            keyExpiryMs = WeTypeProtocol.sessionExpiryMs(ecdhResp.keyExpiry)
             sessionKey = agreed
             return updated
         } catch (e: Exception) {
@@ -1272,34 +1311,31 @@ class WeTypeClient internal constructor(
     }
 
     private suspend fun apiLocked(command: Int, payload: ByteArray, retryOnAuthError: Boolean): ByteArray {
-        try {
-            return apiOnceLocked(command, payload)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Exception) {
-            if (!retryOnAuthError || !shouldReinitSession(e)) throw e
-            initializeLocked()
-            return apiOnceLocked(command, payload)
-        }
-    }
-
-    private suspend fun apiOnceLocked(command: Int, payload: ByteArray): ByteArray {
         val ws = activeWs
-        if (ws != null && ws.isConnected) {
+        if (ws != null && ws.isConnected && !ws.expired) {
             try {
                 return ws.api(WeTypeWsCodec.CMD_SYNC, command, payload)
             } catch (c: CancellationException) {
                 throw c
-            } catch (_: Exception) {
-                // WebSocket dropped mid-RPC: tear down and seamlessly fall back to HTTPS.
-                ws.close("rpc fallback")
-                if (activeWs === ws) {
-                    activeWs = null
-                    reportConnection(false)
-                }
-                if (sessionKey == null) initializeLocked()
+            } catch (e: Exception) {
+                // A dropped receipt doesn't prove a write failed. Only replay safe reads.
+                if (e is WeTypeError.Http && e.status == 429) throw e
+                disconnectLocked(ws)
+                if (!retryOnAuthError) throw e
             }
         }
+        // The socket can close between the caller's session check and the actual RPC.
+        ensureSessionLocked()
+        try {
+            return httpApiLocked(command, payload)
+        } catch (e: Exception) {
+            if (!retryOnAuthError || !shouldReinitSession(e)) throw e
+            initializeLocked()
+            return httpApiLocked(command, payload)
+        }
+    }
+
+    private suspend fun httpApiLocked(command: Int, payload: ByteArray): ByteArray {
         val key = sessionKey ?: throw WeTypeError.Invalid("会话尚未初始化")
         val s = requireStateLocked()
         val envelope = WeTypeProtocol.envelope(
@@ -1310,7 +1346,13 @@ class WeTypeClient internal constructor(
             body = payload,
         )
         val task = taskCounter++
-        val plain = requestLocked(WeTypeProtocol.Endpoint.Api(command), envelope, key, task, "")
+        val plain = try {
+            requestLocked(WeTypeProtocol.Endpoint.Api(command), envelope, key, task, "")
+        } catch (e: Exception) {
+            // Invalidate even on the last attempt or a command we must not replay.
+            if (shouldReinitSession(e)) clearHttpSessionLocked()
+            throw e
+        }
         return WeTypeProtocol.businessBody(plain)
     }
 
@@ -1343,7 +1385,15 @@ class WeTypeClient internal constructor(
         } catch (_: IOException) {
             throw WeTypeError.Invalid("无法连接到微信输入法服务")
         }
-        if (reply.code !in 200..299) throw WeTypeError.Http(reply.code)
+        if (reply.code !in 200..299) {
+            val stage = when (endpoint) {
+                WeTypeProtocol.Endpoint.Timestamp -> "校时"
+                WeTypeProtocol.Endpoint.Ecdh -> "握手"
+                WeTypeProtocol.Endpoint.Register -> "注册"
+                is WeTypeProtocol.Endpoint.Api -> "API ${endpoint.command}"
+            }
+            throw WeTypeError.Http(reply.code, stage, reply.errorCode)
+        }
         return WeTypeProtocol.decodePacket(reply.body, key, reply.compression, WeTypeProtocol.MAX_CONTROL_BYTES)
     }
 

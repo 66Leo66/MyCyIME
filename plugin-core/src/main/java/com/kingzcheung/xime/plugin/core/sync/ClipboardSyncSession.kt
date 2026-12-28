@@ -15,6 +15,9 @@ interface SyncClipboardPort {
     fun writeIfUnchanged(expected: SyncClipboardSnapshot, text: String): Boolean
 }
 
+/** The peer may have accepted this copy. Only a new local copy may send it again. */
+interface ClipboardPushOutcomeUnknown
+
 /** One serial pump; at most the latest local copy is retained across network failures. */
 class ClipboardSyncSession(
     private val plugin: ClipboardSyncPlugin,
@@ -105,7 +108,10 @@ class ClipboardSyncSession(
                         succeeded()
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) {
-                        failed(error)
+                        if (error is ClipboardPushOutcomeUnknown) {
+                            if (pending == copy) pending = null
+                            reportFailure(error)
+                        } else failed(error)
                         return
                     }
                 }

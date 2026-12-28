@@ -45,6 +45,27 @@ class ClipboardSyncSessionTest {
         fun copy(text: String?, sensitive: Boolean = false) { port.copy(text, sensitive); session.localChanged(port.value) }
     }
 
+    @Test fun `a lost publication receipt never replays the copy or drops a newer one`() = runBlocking {
+        val f = Fixture()
+        val lost = object : Exception(), ClipboardPushOutcomeUnknown {}
+        f.transport.pushAction = { throw lost }
+        f.copy("first")
+        f.session.pump { false }
+        assertFalse(f.session.hasPendingPush)
+        f.session.retryNow()
+        f.session.pump { false }
+        assertEquals(listOf("first"), f.transport.sent)
+        assertSame(lost, f.errors.single())
+
+        f.copy("second")
+        f.transport.pushAction = { f.copy("third"); throw lost }
+        f.session.pump { false }
+        assertTrue(f.session.hasPendingPush)
+        f.transport.pushAction = { true }
+        f.session.pump { false }
+        assertEquals(listOf("first", "second", "third"), f.transport.sent)
+    }
+
     @Test fun `offline peer backs off exponentially up to a day and recovers on success`() = runBlocking {
         val f = Fixture()
         f.transport.pullAction = { throw java.net.SocketTimeoutException() }

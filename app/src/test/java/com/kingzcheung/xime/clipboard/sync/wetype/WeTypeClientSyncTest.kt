@@ -18,7 +18,7 @@ class WeTypeClientSyncTest {
 
     /** Minimal simulated WeType server supporting handshake, registration, pairing, inline/COS clipboard. */
     private class FakeWeTypeServer(
-        private val nowMs: Long = 1_750_000_000_000L,
+        var nowMs: Long = 1_750_000_000_000L,
     ) : WeTypeHttpTransport {
         private val serverIdentity = WeTypeProtocol.IdentityKey("00000000000000000000000000000002")
         var sessionKey: WeTypeProtocol.ControlKey? = null
@@ -27,7 +27,10 @@ class WeTypeClientSyncTest {
         var paired = false
         var joinPollsBeforeComplete = 1
         var issuePollsBeforeJoiner = 1
-        var failNextApiWith401 = false
+        val apiFailures = ArrayDeque<Int>()
+        var keyExpiry: Long? = nowMs / 1000L + 3600L
+        var registrations = 0
+        var cosDownloadFailure: Int? = null
         var ecdhCount = 0
         var releasedCodes = mutableListOf<String>()
         var cosObjects = linkedMapOf<String, ByteArray>()
@@ -96,12 +99,13 @@ class WeTypeClientSyncTest {
                     val resp = ProtoWriter().apply {
                         writeInt32Field(1, 0)
                         writeStringField(2, serverIdentity.publicHex())
-                        writeVarintField(3, nowMs / 1000L + 3600L)
+                        keyExpiry?.let { writeVarintField(3, it) }
                         writeStringField(4, "reg-token-xyz")
                     }.toByteArray()
                     WeTypeHttpReply(200, "1", WeTypeProtocol.ControlKey.bootstrap().seal(resp))
                 }
                 url.endsWith("/gen_uin_v2") -> {
+                    registrations++
                     val key = requireNotNull(sessionKey)
                     key.open(body) // verify encrypted with agreed key
                     val resp = ProtoWriter().apply {
@@ -111,10 +115,7 @@ class WeTypeClientSyncTest {
                     WeTypeHttpReply(200, "1", key.seal(resp))
                 }
                 url.endsWith("/api_v2") -> {
-                    if (failNextApiWith401) {
-                        failNextApiWith401 = false
-                        return WeTypeHttpReply(401, "1", ByteArray(0))
-                    }
+                    apiFailures.removeFirstOrNull()?.let { return WeTypeHttpReply(it, "1", ByteArray(0), errorCode = -42) }
                     val key = requireNotNull(sessionKey)
                     val envelope = key.open(body)
                     var uin = 0L
@@ -258,8 +259,10 @@ class WeTypeClientSyncTest {
             return 200
         }
 
-        override suspend fun getCos(url: String, maxBytes: Int): ByteArray =
-            cosObjects[url] ?: error("COS object missing for $url")
+        override suspend fun getCos(url: String, maxBytes: Int): ByteArray {
+            cosDownloadFailure?.let { throw WeTypeError.CosHttp(it) }
+            return cosObjects[url] ?: error("COS object missing for $url")
+        }
     }
 
     @Test
@@ -342,10 +345,97 @@ class WeTypeClientSyncTest {
         client.initialize()
         assertEquals(1, server.ecdhCount)
 
-        server.failNextApiWith401 = true
+        server.apiFailures.addLast(401)
         val group = client.fetchGroup()
         assertNotNull(group)
         assertEquals("client must re-handshake once on 401", 2, server.ecdhCount)
+    }
+
+    @Test
+    fun expiryRenewsOnlyTheSessionUsingServerTime() = runBlocking {
+        for (unit in listOf(1L, 1000L)) {
+            val server = FakeWeTypeServer().apply { paired = true; keyExpiry = (nowMs / 1000 + 3600) * unit }
+            val store = InMemoryStateStore()
+            val client = WeTypeClient(store = store, transport = server, nowMs = { server.nowMs - 120_000 })
+            client.ensureIdentity("CyIME Test")
+            val group = client.fetchGroup()
+            val identity = store.state!!
+            server.nowMs += 1_800_000
+            assertEquals(group, client.fetchGroup())
+            assertEquals(1, server.ecdhCount)
+            server.nowMs += 1_801_000
+            server.keyExpiry = null
+            assertEquals(group, client.fetchGroup())
+            assertEquals("renew before using the expired key", 2, server.ecdhCount)
+            client.sendText("after idle")
+            assertEquals(2, server.ecdhCount)
+            assertEquals(1, server.registrations)
+            assertEquals(identity.uin, store.state!!.uin)
+            assertEquals(identity.deviceCode, store.state!!.deviceCode)
+            assertEquals(1, server.receivedMessages.size)
+        }
+    }
+
+    @Test
+    fun rejectedSessionDoesNotUnpairOrRetryIndefinitely() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true }
+        val observed = mutableListOf<WeTypeGroup?>()
+        val client = WeTypeClient(store = InMemoryStateStore(), transport = server,
+            nowMs = { server.nowMs }, onGroupObserved = { observed += it })
+        client.ensureIdentity("CyIME Test")
+        val group = client.fetchGroup()
+        server.apiFailures.addAll(listOf(403, 403))
+        val failure = runCatching { client.fetchGroup() }.exceptionOrNull() as WeTypeError.Http
+        assertEquals(403, failure.status)
+        assertEquals(2, server.ecdhCount)
+        assertEquals(listOf(group), observed)
+        assertEquals(group, client.fetchGroup())
+        assertEquals("do not reuse a twice-rejected session", 3, server.ecdhCount)
+        server.apiFailures.addLast(429)
+        val limited = runCatching { client.fetchGroup() }.exceptionOrNull() as WeTypeError.Http
+        assertEquals(429, limited.status)
+        assertEquals(3, server.ecdhCount)
+        assertEquals(listOf(group, group), observed)
+        server.paired = false
+        assertNull(client.fetchGroup())
+        assertNull(observed.last())
+        assertEquals(1, server.registrations)
+    }
+
+    @Test
+    fun manualRefreshRecoversWithoutRegistrationOrDiscardingReceipts() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true; keyExpiry = null }
+        val store = InMemoryStateStore()
+        val client = WeTypeClient(store = store, transport = server, nowMs = { server.nowMs })
+        client.ensureIdentity("CyIME Test")
+        server.setRemoteText("pending")
+        val receipt = client.pollClipboardText()!!
+        server.apiFailures.addLast(502)
+        val failure = WeTypeTransport(client).testConnection().orEmpty()
+        assertTrue(failure.contains("HTTP 502"))
+        assertTrue(failure.contains("API 34"))
+        assertTrue(failure.contains("Kb-ErrCode=-42"))
+        assertEquals(1, server.ecdhCount)
+        assertNotNull(client.fetchGroup(refreshSession = true))
+        assertEquals(2, server.ecdhCount)
+        assertEquals(1, server.registrations)
+        assertEquals(receipt.hash, client.pollClipboardText()!!.hash)
+        client.acknowledge(receipt.hash)
+        assertNull(client.pollClipboardText())
+    }
+
+    @Test
+    fun cosForbiddenIsNotADeviceSessionFailure() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true; cosDownloadFailure = 403 }
+        val client = WeTypeClient(store = InMemoryStateStore(), transport = server, nowMs = { server.nowMs })
+        client.ensureIdentity("CyIME Test")
+        server.setRemoteCosText("cloud text")
+        val error = runCatching { client.pollClipboardText() }.exceptionOrNull()
+        assertTrue(error is WeTypeError.CosHttp && error.status == 403)
+        server.cosDownloadFailure = null
+        assertEquals("cloud text", client.pollClipboardText()!!.text)
+        assertEquals(1, server.ecdhCount)
+        assertEquals(1, server.registrations)
     }
 
     @Test

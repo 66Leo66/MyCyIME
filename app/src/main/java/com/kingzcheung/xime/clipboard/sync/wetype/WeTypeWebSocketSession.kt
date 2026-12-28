@@ -11,7 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -112,7 +112,12 @@ internal class WeTypeWebSocketSession(
     private var sessionKey: WeTypeProtocol.ControlKey? = null
 
     @Volatile
-    private var clockOffsetMs: Long = 0L
+    var clockOffsetMs: Long = 0L
+        private set
+
+    @Volatile
+    private var keyExpiryMs = Long.MAX_VALUE
+    val expired: Boolean get() = serverTimestamp() >= keyExpiryMs
 
     @Volatile
     private var uin: Long = 0L
@@ -164,7 +169,10 @@ internal class WeTypeWebSocketSession(
         socket = ws
 
         try {
-            withTimeout(timeoutMs) { opened.await() }
+            // Our own deadline is a failed connection attempt. A caller cancelling the
+            // coroutine must still propagate to the supervisor without reconnecting.
+            withTimeoutOrNull(timeoutMs) { opened.await() }
+                ?: throw WeTypeError.Invalid("WebSocket 连接超时")
             val bootstrap = WeTypeProtocol.ControlKey.bootstrap()
             try {
                 // 1) /timestamp
@@ -179,9 +187,8 @@ internal class WeTypeWebSocketSession(
                     key = bootstrap,
                     timeoutMs = timeoutMs,
                 )
-                if (tsResp.status != 200 || tsResp.body.isEmpty()) {
-                    throw WeTypeError.Http(tsResp.status)
-                }
+                if (tsResp.status != 200) throw WeTypeError.Http(tsResp.status, "WS 校时")
+                if (tsResp.body.isEmpty()) throw WeTypeError.Invalid("WebSocket 服务端时间戳为空")
                 val tsPlain = runCatching { bootstrap.open(tsResp.body) }.getOrDefault(tsResp.body)
                 val serverMs = WeTypeWire.Timestamp.decode(tsPlain).milliseconds?.takeIf { it > 1_500_000_000_000L }
                     ?: throw WeTypeError.Invalid("WebSocket 服务端时间戳无效")
@@ -209,13 +216,14 @@ internal class WeTypeWebSocketSession(
                     key = bootstrap,
                     timeoutMs = timeoutMs,
                 )
-                if (ecdhResp.status != 200) throw WeTypeError.Http(ecdhResp.status)
+                if (ecdhResp.status != 200) throw WeTypeError.Http(ecdhResp.status, "WS 握手")
                 val ecdhDecoded = WeTypeWire.EcdhResponse.decode(bootstrap.open(ecdhResp.body))
                 if (ecdhDecoded.status != 0) {
                     throw WeTypeError.Business(0, ecdhDecoded.status ?: -1)
                 }
                 val serverKey = ecdhDecoded.publicKey?.takeIf { it.isNotEmpty() }
                     ?: throw WeTypeError.Invalid("WebSocket 服务端公钥缺失")
+                keyExpiryMs = WeTypeProtocol.sessionExpiryMs(ecdhDecoded.keyExpiry)
                 sessionKey = identity.agree(serverKey)
 
                 // 3) Subscribe to push events (cmd 8074, sub 1)
@@ -234,6 +242,7 @@ internal class WeTypeWebSocketSession(
     }
 
     suspend fun api(cmd: Int, sub: Int, payload: ByteArray, timeoutMs: Long = 20_000L): ByteArray {
+        if (expired) throw WeTypeError.Invalid("WebSocket 会话已过期")
         val key = sessionKey ?: throw WeTypeError.Invalid("WebSocket 会话未建立")
         val envelope = WeTypeProtocol.envelope(
             uin = uin,
@@ -253,7 +262,11 @@ internal class WeTypeWebSocketSession(
             key = key,
             timeoutMs = timeoutMs,
         )
-        if (resp.status != 200) throw WeTypeError.Http(resp.status)
+        if (resp.status != 200) {
+            val code = resp.headers.entries.firstOrNull { it.key.equals("Kb-ErrCode", ignoreCase = true) }
+                ?.value?.toIntOrNull()
+            throw WeTypeError.Http(resp.status, "WS $cmd/$sub", code)
+        }
         if (resp.body.isEmpty()) return ByteArray(0)
         val compression = resp.headers["Kb-CompressionType"] ?: resp.headers["kb-compressiontype"]
         val plain = WeTypeProtocol.decodePacket(resp.body, key, compression, WeTypeProtocol.MAX_CONTROL_BYTES)
@@ -267,7 +280,7 @@ internal class WeTypeWebSocketSession(
     /** Verifies liveness with a quick heartbeat if the socket has been quiet longer than [idleThresholdMs]. */
     suspend fun checkAliveIfIdle(idleThresholdMs: Long = 15_000L): Boolean {
         if (!isConnected) return false
-        if (nowMs() - lastActivityMs < idleThresholdMs) return true
+        if (!expired && nowMs() - lastActivityMs in 0 until idleThresholdMs) return true
         return try {
             heartbeat(timeoutMs = 4_000L)
             true
@@ -330,15 +343,12 @@ internal class WeTypeWebSocketSession(
         )
         val deferred = CompletableDeferred<WeTypeWsCodec.WsResponse>()
         pending[task] = deferred
-        if (closed.get() || !ws.sendBinary(frame)) {
-            pending.remove(task)
-            throw WeTypeError.Invalid("WebSocket 发送失败")
-        }
         return try {
-            withTimeout(timeoutMs) { deferred.await() }
-        } catch (e: Exception) {
+            if (closed.get() || !ws.sendBinary(frame)) throw WeTypeError.Invalid("WebSocket 发送失败")
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: throw WeTypeError.Invalid("WebSocket 请求超时（$path，$cmd/$sub）")
+        } finally {
             pending.remove(task)
-            throw e
         }
     }
 
@@ -358,7 +368,8 @@ internal class WeTypeWebSocketSession(
         subscribed = false
         heartbeatJob?.cancel()
         heartbeatJob = null
-        val err = WeTypeError.Invalid("WebSocket 连接中断（$reason）")
+        val err = WeTypeError.Invalid("WebSocket 连接中断")
+        opened.completeExceptionally(err)
         pending.entries.toList().forEach { (k, d) ->
             pending.remove(k)
             d.completeExceptionally(err)

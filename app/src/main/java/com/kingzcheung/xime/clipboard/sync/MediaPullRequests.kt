@@ -1,6 +1,6 @@
 package com.kingzcheung.xime.clipboard.sync
 
-/** Coalesce push and foreground requests. Only push notifications may run while hidden. */
+/** Coalesce explicit requests. Timed fallback is evaluated separately, so reconnect cancels it. */
 internal class MediaPullRequests {
     private var background = false
     private var foreground = false
@@ -22,11 +22,3 @@ internal class MediaPullRequests {
         foreground = false
     }
 }
-
-/** Delay to the next poll. Connection changes wake an idle worker through the push flow. */
-internal fun fallbackDelay(now: Long, lastPullAt: Long, interval: Long, visible: Boolean, connected: Boolean): Long? =
-    when {
-        !visible || connected || interval <= 0 -> null
-        lastPullAt == Long.MIN_VALUE -> 0L
-        else -> (interval - (now - lastPullAt)).coerceAtLeast(0L)
-    }

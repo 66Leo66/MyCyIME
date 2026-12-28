@@ -42,6 +42,14 @@ internal object WeTypeProtocol {
 
     const val STATUS_NOT_IN_GROUP = 10020
 
+    // key_expiry belongs to this handshake, not the device or its pairing. Only interpret
+    // recognizable Unix timestamps; an absent/unknown value still allows reactive recovery.
+    fun sessionExpiryMs(value: Long?): Long = when (val stamp = value ?: 0L) {
+        in 1_000_000_000L..9_999_999_999L -> stamp * 1_000L
+        in 1_000_000_000_000L..9_999_999_999_999L -> stamp
+        else -> Long.MAX_VALUE
+    }
+
     sealed class Endpoint(val path: String) {
         data object Timestamp : Endpoint("/timestamp")
         data object Ecdh : Endpoint("/oauth_pubkey_v2")

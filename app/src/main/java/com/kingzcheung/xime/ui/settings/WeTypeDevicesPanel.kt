@@ -237,11 +237,11 @@ internal fun WeTypeDevicesPanelContent(
                             Text("或者：本机生成 6 位配对码")
                         }
                         if (hasIdentity) {
-                            TextButton(
-                                onClick = { confirmReset = true },
-                                enabled = !busy,
-                            ) {
-                                Text("重置本机身份")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = onRefresh, enabled = !busy) { Text("刷新设备") }
+                                TextButton(onClick = { confirmReset = true }, enabled = !busy) {
+                                    Text("重置本机身份")
+                                }
                             }
                         }
                     }

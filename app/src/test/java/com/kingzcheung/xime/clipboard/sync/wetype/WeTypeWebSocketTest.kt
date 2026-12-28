@@ -2,9 +2,13 @@ package com.kingzcheung.xime.clipboard.sync.wetype
 
 import com.kingzcheung.xime.clipboard.sync.SyncedClipboardItem
 import com.kingzcheung.xime.plugin.core.api.ClipboardProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +29,9 @@ class WeTypeWebSocketTest {
         var serverClipboard: WeTypeWire.ClipboardMsg? = null
         var activeListener: WeTypeWsSocketListener? = null
         var activeSubprotocol: String? = null
+        var silent = false
+        var dropSendReply = false
+        var keyExpiry: Long? = null
         private var version = 10L
 
         override fun open(url: String, subprotocol: String, listener: WeTypeWsSocketListener): WeTypeWsSocket {
@@ -32,7 +39,7 @@ class WeTypeWebSocketTest {
             activeListener = listener
             val socket = object : WeTypeWsSocket {
                 override fun sendBinary(bytes: ByteArray): Boolean {
-                    handleClientFrame(bytes, listener)
+                    if (!silent) handleClientFrame(bytes, listener)
                     return true
                 }
 
@@ -118,6 +125,7 @@ class WeTypeWebSocketTest {
                     val rsp = ProtoWriter().apply {
                         writeInt32Field(1, 0)
                         writeStringField(2, serverIdentity.publicHex())
+                        keyExpiry?.let { writeVarintField(3, it) }
                     }.toByteArray()
                     listener.onBinaryMessage(
                         encodeOuterResponse(task, isNotify = false, status = 200, body = WeTypeProtocol.ControlKey.bootstrap().seal(rsp))
@@ -150,6 +158,10 @@ class WeTypeWebSocketTest {
                                 if (f == 3 && w == 2) msg = WeTypeWire.ClipboardMsg.decode(readBytes())
                             }
                             sentClipboards += requireNotNull(msg?.binaryData).toString(Charsets.UTF_8)
+                            if (dropSendReply) {
+                                listener.onClosed("lost receipt")
+                                return
+                            }
                             ProtoWriter().apply {
                                 writeInt32Field(1, 0)
                                 writeVarintField(2, ++version)
@@ -201,6 +213,76 @@ class WeTypeWebSocketTest {
                 if (isNotify) writeStringField(3, "notify")
                 writeBytesField(4, inner)
             }.toByteArray()
+        }
+    }
+
+    @Test
+    fun handshakeTimeoutIsATransportFailureNotSupervisorCancellation() = runTest {
+        val server = FakeWeTypeWsServer().apply { silent = true }
+        val ws = WeTypeWebSocketSession(server, onPush = {}, onClosed = {})
+        val state = WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L)
+        val error = runCatching { ws.connectAndSubscribe(state) }.exceptionOrNull()
+        assertTrue("setup must be retryable: $error", error is Exception && error !is CancellationException)
+        assertFalse(ws.isConnected)
+    }
+
+    @Test
+    fun idleHeartbeatTimeoutClosesConnectionButParentCancellationDoesNot() = runTest {
+        val server = FakeWeTypeWsServer()
+        val closed = mutableListOf<String>()
+        val ws = WeTypeWebSocketSession(server, onPush = {}, onClosed = { closed += it })
+        try {
+            ws.connectAndSubscribe(WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L))
+            server.silent = true
+            assertEquals(null, withTimeoutOrNull(100) { ws.checkAliveIfIdle(0) })
+            assertTrue(ws.isConnected)
+            assertFalse(ws.checkAliveIfIdle(0))
+            assertFalse(ws.isConnected)
+            assertEquals(1, closed.size)
+        } finally {
+            ws.close()
+        }
+    }
+
+    @Test
+    fun expiredWebSocketIsNotUsedAfterSleep() = runTest {
+        var now = 1_750_000_000_000L
+        val server = FakeWeTypeWsServer(now).apply { keyExpiry = now / 1000 + 3600 }
+        val ws = WeTypeWebSocketSession(server, nowMs = { now }, onPush = {}, onClosed = {})
+        try {
+            ws.connectAndSubscribe(WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L))
+            now += 3_601_000
+            assertFalse(ws.checkAliveIfIdle())
+            assertFalse(ws.isConnected)
+            assertEquals("only the initial subscription", 1, server.wsCmds.size)
+        } finally {
+            ws.close()
+        }
+    }
+
+    @Test
+    fun lostSendReceiptDoesNotReplayOverHttp() = runBlocking {
+        val server = FakeWeTypeWsServer().apply { dropSendReply = true }
+        val httpHits = AtomicInteger()
+        val http = object : WeTypeHttpTransport {
+            override suspend fun postControl(url: String, headers: Map<String, String>, body: ByteArray): WeTypeHttpReply {
+                httpHits.incrementAndGet()
+                error("must not try HTTPS after sending")
+            }
+            override suspend fun putCos(url: String, body: ByteArray): Int = error("unexpected upload")
+            override suspend fun getCos(url: String, maxBytes: Int): ByteArray = error("unexpected download")
+        }
+        val store = InMemoryStateStore(WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L))
+        val client = WeTypeClient(store = store, transport = http, wsFactory = server)
+        client.startPushStream {}
+        try {
+            withTimeout(5_000) { client.pushConnected.first { it } }
+            val error = runCatching { client.sendText("only once") }.exceptionOrNull()
+            assertTrue(error is WeTypeError.OutcomeUnknown)
+            assertEquals(listOf("only once"), server.sentClipboards)
+            assertEquals(0, httpHits.get())
+        } finally {
+            client.stopPushStream()
         }
     }
 
@@ -327,11 +409,17 @@ class WeTypeWebSocketTest {
         assertEquals(0, httpHits.get())
         transport.acknowledgeItem(pulledImg.image.sha256)
 
-        // 4) WS drops -> client automatically falls back to HTTPS!
-        transport.stopPush()
-        assertFalse(transport.isPushActive)
-        val fallbackItem = transport.pullItem() as SyncedClipboardItem.Text
-        assertEquals("降级 HTTP 拉取成功", fallbackItem.profile.text)
-        assertTrue("HTTP fallback must be used when WS is down", httpHits.get() > 0)
+        // 4) Server disconnects without a local stop: fall back, then resubscribe.
+        try {
+            wsServer.disconnectFromServer()
+            withTimeout(5_000) { client.pushConnected.first { !it } }
+            val fallbackItem = transport.pullItem() as SyncedClipboardItem.Text
+            assertEquals("降级 HTTP 拉取成功", fallbackItem.profile.text)
+            assertTrue("HTTP fallback must be used when WS is down", httpHits.get() > 0)
+            withTimeout(10_000) { client.pushConnected.first { it } }
+            assertEquals(2, wsServer.wsCmds.count { it.first == WeTypeWsCodec.CMD_SYNC_START })
+        } finally {
+            transport.stopPush()
+        }
     }
 }

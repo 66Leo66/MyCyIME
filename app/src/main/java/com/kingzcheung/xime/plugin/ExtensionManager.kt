@@ -261,12 +261,13 @@ object ExtensionManager {
         val native = com.kingzcheung.xime.clipboard.sync.WindowsDevices
         // 网盘只走跨网络同步（ClipboardRelayChannel：加密、和电脑互通）；内置 WebDAV 的明文剪贴板传输不再列出（11-27）。
         val wetype = com.kingzcheung.xime.clipboard.sync.WeTypeDevices
+        // Don't route clipboard contents to a different service while restoring WeType.
+        val useWeType = SettingsPreferences.getClipboardSyncPluginId(context) == wetype.ID
+        if (useWeType && !wetype.isReadyForSync()) return emptyList()
         val builtins = buildList {
             if (native.paired.value != null) add(native.ID to native.transport)
             // Pairing alone must never make WeType a fallback when a different service disappears.
-            if (SettingsPreferences.getClipboardSyncPluginId(context) == wetype.ID && wetype.isReadyForSync()) {
-                add(wetype.ID to wetype.transport)
-            }
+            if (useWeType) add(wetype.ID to wetype.transport)
         }
         return builtins + getClipboardSyncPlugins().mapNotNull { plugin ->
             val pluginId = getPluginId(plugin)

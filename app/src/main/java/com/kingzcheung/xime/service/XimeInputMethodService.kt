@@ -2348,6 +2348,14 @@ class XimeInputMethodService : InputMethodService(), LifecycleOwner, SavedStateR
                 }
             }
             serviceScope.launch {
+                val wetype = com.kingzcheung.xime.clipboard.sync.WeTypeDevices
+                wetype.paired.drop(1).collect {
+                    if (SettingsPreferences.getClipboardSyncPluginId(this@XimeInputMethodService) == wetype.ID) {
+                        updateClipboardSync()
+                    }
+                }
+            }
+            serviceScope.launch {
                 startClipboardSyncIfEnabled()
                 PluginManager.pluginInstancesFlow.collect {
                     updateClipboardSync()

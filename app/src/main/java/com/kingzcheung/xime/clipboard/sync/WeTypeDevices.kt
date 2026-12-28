@@ -100,6 +100,11 @@ object WeTypeDevices {
 
         override fun save(state: WeTypeIdentityState) {
             if (!::appContext.isInitialized) return
+            // A locked/busy Keystore is not an empty store. Never replace a saved identity
+            // with a newly generated one unless the user explicitly cleared it.
+            check(state.uin != 0L || !prefs.contains(KEY_IDENTITY)) {
+                "无法读取已保存的微信输入法身份，请解锁后刷新设备，不要重复配对"
+            }
             val encrypted = SecureValueCipher.encrypt(state.toJson().toString())
             prefs.edit().putString(KEY_IDENTITY, encrypted).apply()
             _hasIdentity.value = true
@@ -140,6 +145,11 @@ object WeTypeDevices {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
         val identity = store.load()
+        if (identity == null && prefs.contains(KEY_IDENTITY)) {
+            _hasIdentity.value = true
+            _status.value = "暂时无法读取本机身份，请解锁后刷新设备"
+            return
+        }
         if (identity != null) {
             _hasIdentity.value = true
             _localDeviceName.value = identity.deviceName
@@ -337,8 +347,7 @@ object WeTypeDevices {
         _status.value = "正在刷新已配对设备…"
         scope.launch {
             try {
-                val group = client.fetchGroup()
-                updateObservedGroup(group)
+                client.fetchGroup(refreshSession = true)
                 _status.value = currentIdleStatus()
             } catch (c: CancellationException) {
                 throw c
@@ -460,7 +469,7 @@ object WeTypeDevices {
         }
         val root = JSONObject().put("id", group.id).put("devices", arr)
         // Device names and account identifiers deserve the same protection as the identity.
-        val encrypted = runCatching { SecureValueCipher.encrypt(root.toString()) }.getOrNull()
+        val encrypted = runCatching { SecureValueCipher.encrypt(root.toString()) }.getOrNull() ?: return
         prefs.edit().putString(KEY_GROUP_CACHE, encrypted).apply()
     }
 

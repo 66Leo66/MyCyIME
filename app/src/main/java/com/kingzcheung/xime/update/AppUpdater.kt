@@ -80,9 +80,6 @@ object AppUpdater {
         null
     }
 
-    /** 自用版：只查不装，见 [fetchLatest]。 */
-    val privateBuild: Boolean get() = BuildConfig.DEV_TOOLS
-
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state
 
@@ -164,9 +161,8 @@ object AppUpdater {
         client.newCall(builder.build()).execute().use { response ->
             if (response.code == 403 || response.code == 429) throw IOException("rate-limited")
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val latest = AppUpdateCatalog.latest(response.body.string(), BuildConfig.BUNDLED_MODELS, Build.SUPPORTED_ABIS.toList(),
-                current = BuildConfig.VERSION_NAME) ?: return null
-            return if (privateBuild) latest.copy(asset = null, otherEdition = null) else latest
+            return AppUpdateCatalog.latest(response.body.string(), BuildConfig.BUNDLED_MODELS, Build.SUPPORTED_ABIS.toList(),
+                current = BuildConfig.VERSION_NAME)
         }
     }
 
@@ -332,7 +328,7 @@ object AppUpdater {
         return when {
             chain.any { it is java.net.UnknownHostException || it is java.net.ConnectException ||
                 it is java.net.SocketTimeoutException || it is javax.net.ssl.SSLException } ->
-                "连不上 GitHub 和魔搭，请检查网络后重试，或点上面的「查看最新版本」在浏览器里下载"
+                "连不上 GitHub，请检查网络后重试，或点上面的「查看最新版本」在浏览器里下载"
             "rate-limited" in text -> "GitHub 暂时限制了查询次数，过一会儿再试"
             "ENOSPC" in text || "No space left" in text -> "存储空间不够，清理一些空间后重试"
             "校验失败" in text || "不完整" in text -> "下载的安装包不完整，请重试"

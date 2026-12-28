@@ -4,6 +4,7 @@
 #include "t9_joint_decoder.h"
 
 #include <algorithm>
+#include <iterator>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -18,6 +19,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <gram_db.h>
 #include <gram_encoding.h>
+#include <learned_evidence.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/user_dictionary.h>
@@ -73,7 +75,7 @@ static std::shared_ptr<const DomainPairIndex> LoadDomainPairs() {
   static string loaded_path;
   static std::shared_ptr<const DomainPairIndex> loaded;
   static std::chrono::steady_clock::time_point retry_at;
-  const string path = T9ScriptOptions::T9ResolveOnce("cyime_word_pairs", ".tsv", "cyime_word_pairs");
+  const string path = T9ScriptOptions::T9DeployedPath("cyime_word_pairs.tsv");
   const auto now = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lock(mutex);
   if (path == loaded_path && (loaded || now < retry_at)) return loaded;
@@ -109,9 +111,35 @@ static const vector<DomainPair>* DomainPairsEndingAt(const DomainPairIndex& inde
   return it == index.end() ? nullptr : &it->second;
 }
 
+// With evidence (learned_evidence.h) the words of a span are tried in the order of their dictionary weights, and a
+// learned word's weight there is the one it has among the words of its own letters (DictEntry::weight), which its
+// picks raise far more than they raise its score in a line (the word model's own score plus `share` of the bonus).
+// A learned word then came early, took a place among the first lines and gave it up to words that came later:
+// with a seed user dictionary of 3,000 words each key built 0.4% more lines than without learning at all, for the
+// same lines kept. Put each learned word where its score in a line puts it: its weight in a sentence less the part
+// of the bonus the lines do not add. Only learned words move; the list is otherwise in T9EntryBefore order.
+static void T9OrderLearnedForLines(DictEntryList& list, double share) {
+  if (std::none_of(list.begin(), list.end(), [](const an<DictEntry>& entry) { return entry->evidence > 0; })) return;
+  auto weight = [&](const an<DictEntry>& entry) {
+    return entry->evidence > 0 ? entry->sentence_weight - (1 - share) * entry->evidence_bonus : entry->weight;
+  };
+  auto before = [&](const an<DictEntry>& a, const an<DictEntry>& b) {
+    if (a->IsPredictiveMatch() != b->IsPredictiveMatch()) return !a->IsPredictiveMatch();
+    if (a->quality_len != b->quality_len) return a->quality_len > b->quality_len;
+    return weight(a) > weight(b);
+  };
+  DictEntryList learned, others;
+  for (auto& entry : list) (entry->evidence > 0 ? learned : others).push_back(std::move(entry));
+  std::stable_sort(learned.begin(), learned.end(), before);
+  list.clear();
+  std::merge(others.begin(), others.end(), learned.begin(), learned.end(), std::back_inserter(list), before);
+}
+
 // Only revisit close, fully typed long sentences. Never feed this decision
 // back into the beam: the next digit may resolve an earlier ambiguity.
-static void T9ReviewLongSentence(vector<std::pair<double, an<T9Line>>>& final, size_t total) {
+// learned_as_words: with evidence (learned_evidence.h) a learned word is the dictionary's word with its picks added and
+// is reviewed like one; without, a line through a learned word is left alone.
+static void T9ReviewLongSentence(vector<std::pair<double, an<T9Line>>>& final, size_t total, bool learned_as_words) {
   if (final.size() < 2 || final[0].second->code.size() < 8) return;
   const double gap = final[0].first - final[1].first;
   if (gap < 0 || gap > 1.0) return;
@@ -121,7 +149,7 @@ static void T9ReviewLongSentence(vector<std::pair<double, an<T9Line>>>& final, s
     if (line.corrected || line.matched_length + 1e-9 < total || line.code.size() != first.code.size() ||
         line.text.size() != 3 * first.code.size()) return false;
     for (auto p = &line; p && p->entry; p = p->previous.get())
-      if (p->entry->commit_count > 0 || p->entry->IsPredictiveMatch()) return false;
+      if ((!learned_as_words && p->entry->commit_count > 0) || p->entry->IsPredictiveMatch()) return false;
     // Compare aligned BMP Han characters only. Keep mixed and extended text unchanged.
     for (size_t i = 0; i < line.text.size(); i += 3) {
       const auto lead = static_cast<unsigned char>(line.text[i]);
@@ -318,6 +346,11 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
   if (!total) return false;
   T9_WORK_COUNT(joint_decodes);
   const auto& input = q.input;
+  // Learned words weigh as the dictionary's word with their picks added (learned_evidence.h).
+  const bool evidence = o.t9_learned_evidence_prior_ > 0 && user_dict && user_dict->evidence_prior() > 0;
+  // Nine keys with evidence: a pick of a word that reads all the keys counts among everything the keys were decoded
+  // as (LearnedKeysScore), in place of the rules below that read the user dictionary's own weights.
+  const bool evidence_of_keys = evidence && o.t9_learned_code_prior_ > 0;
   const bool single_t9_key = input.size() == 1 &&
                              input.front() >= '2' && input.front() <= '9';
   // A first key is still ambiguous between several initials and a complete
@@ -642,7 +675,8 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
     // copies with the user's recency weight. Never rewrite the user record.
     // Only a complete numeric input is ambiguous here, not a locked spelling,
     // a prefix inside a sentence, or a personal word absent from the dictionary.
-    if (start == 0 && learned_whole.count(total) && is_numeric_input(input)) {
+    // (With evidence one pick moves a word by one pick among the words of the keys: nothing to hold back.)
+    if (!evidence_of_keys && start == 0 && learned_whole.count(total) && is_numeric_input(input)) {
       const auto whole = system[start].find(static_cast<int>(total));
       if (whole != system[start].end()) {
         for (const auto& pick : learned_whole.at(total)) {
@@ -697,6 +731,7 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
       // Learned words survive the pool budget: their user-dictionary weight is on another scale.
       for (const auto& entry : learned)
         if (std::find(end.second.begin(), end.second.end(), entry) == end.second.end()) end.second.push_back(entry);
+      if (evidence) T9OrderLearnedForLines(end.second, o.t9_learned_evidence_share_);
       T9_WORK_ADD(merge_entries_out, end.second.size());
       graph[start][end.first] = std::move(end.second);
     }
@@ -768,6 +803,9 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
   struct T9LmEntry {
     int32_t id; vector<int32_t> parts; double reading = 0; bool particle = false;
     bool typo = false, typo_follow = false;
+    // What the picks of a learned word add to the model's score of it (learned_evidence.h, 3.): the same for every
+    // line the word extends, so it is worked out once for the word and not for each of them.
+    double learned = 0;
   };
   std::unordered_map<const DictEntry*, T9LmEntry> lm_entries;
   auto lm_entry_of = [&](const an<DictEntry>& entry) -> const T9LmEntry& {
@@ -782,6 +820,10 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
         if (::T9NgramModel::HasPair(*typos, lm.parts[k - 1], lm.parts[k])) lm.typo = true;
     }
     lm.particle = o.t9_final_particles_ && o.t9_final_particles_->count(entry->text);
+    if (evidence && lm.parts.empty() && entry->evidence_bonus > 0)
+      lm.learned = o.t9_learned_evidence_share_ * cyime::LearnedTextBonus(
+          entry->evidence_bonus, entry->evidence / user_dict->evidence_prior(),
+          o.t9_ngram_->LogProb(::T9NgramModel::kUnseen, lm.id));
     if (o.t9_readings_) {
       const auto readings = o.t9_readings_->find(entry->text);
       vector<string> spelling;
@@ -910,12 +952,15 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
               lp = o.t9_ngram_->Chain(previous->lm_prev, previous->lm_id, first, o.t9_ngram_sentence_start_,
                                     lm.parts, &lm_prev, &lm_id,
                                     lm.typo || lm.typo_follow ? o.t9_ngram_typo_bigrams_.get() : nullptr);
-              if (o.t9_ngram_dictionary_prior_ > 0 && std::isfinite(entry->weight) && !typo_unconfirmed) {
+              // With t9/learned_evidence_prior a learned word's weight inside a sentence is the dictionary's with
+              // its picks added (DictEntry::sentence_weight), read here like any dictionary weight.
+              const double word_weight = evidence && entry->evidence > 0 ? entry->sentence_weight : entry->weight;
+              if (o.t9_ngram_dictionary_prior_ > 0 && std::isfinite(word_weight) && !typo_unconfirmed) {
                 // A dictionary (or cell-pack) word the corpus never contained: its dictionary
                 // frequency is the only evidence for the whole word, so mix it in as a unigram
                 // probability of the entry, like the user layer; the chain of parts keeps 1-μ.
                 lp = std::log((1 - o.t9_ngram_dictionary_prior_) * std::exp(lp) +
-                              o.t9_ngram_dictionary_prior_ * std::exp(entry->weight));
+                              o.t9_ngram_dictionary_prior_ * std::exp(word_weight));
               }
             } else if (first) {
               lm_id = lm.id;
@@ -937,6 +982,16 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
                   ? o.t9_ngram_->LogProb(previous->lm_id, lm.id)
                   : o.t9_ngram_->LogProb3(previous->lm_prev, previous->lm_id, lm.id);
             }
+            if (evidence) {
+              // CyIME (learned_evidence.h): the user layer below gave a learned word a floor that ignored the words
+              // around it (λ·P(user): with λ 0.3 a word picked lately was never less likely than ln 0.00075 = -7.2
+              // anywhere, and it skipped P(reading | word)), so sentences rebuilt after a pause drifted to picked
+              // words. A learned word now gets the model's own score plus a share of what its picks added, measured
+              // from the likelier of its dictionary weight and the model's own ln P of the text (LearnedTextBonus:
+              // the model knows no readings, and a rare reading picked a few times gained e^4), and nothing else.
+              if (!typo_unconfirmed) lp += lm.learned;
+              score += lm.reading;
+            } else {
             if (entry->commit_count > 0 && o.t9_ngram_user_weight_ > 0 && !typo_unconfirmed) {
               // User layer: P = (1-λ)·P(base) + λ·P(user), where P(user) is the user dictionary's own
               // estimate (commit share plus a recency term that fades over a few hundred commits).
@@ -946,11 +1001,13 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
             }
             // P(reading | word): the user's own entries were learned with this reading.
             if (entry->commit_count <= 0) score += lm.reading;
+            }
             score += lp;
           } else {
             score += Grammar::Evaluate(
                 previous->text.empty() ? preceding : previous->text,
-                entry->text, entry->weight, static_cast<size_t>(end.first) == total, o.t9_grammar_.get());
+                entry->text, evidence && entry->evidence > 0 ? entry->sentence_weight : entry->weight,
+                static_cast<size_t>(end.first) == total, o.t9_grammar_.get());
             // Discourage over-segmentation.
             score -= o.t9_word_penalty_;
           }
@@ -976,7 +1033,7 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
           score -= spelling_penalty * std::max(0.0, unmatched);
           const bool line_corrected = previous->corrected || entry_corrected;
           if (!domain.empty() && !tail && !line_corrected && previous->entry &&
-              !entry->commit_count && !previous->entry->commit_count && unmatched <= 1e-9 &&
+              (evidence || (!entry->commit_count && !previous->entry->commit_count)) && unmatched <= 1e-9 &&
               previous->matched_length + 1e-9 >= previous->end) {
             for (const auto& match : domain) {
               const auto& pair = *match.second;
@@ -1205,10 +1262,12 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
       if (std::none_of(finished.begin(), finished.end(), [&](const auto& other) { return other->text == line->text; }))
         finished.push_back(line);
   }
+  // After a pause t9/pause_eos_weight is added (see T9ScriptOptions::t9_pause_eos_weight_).
+  const double eos_weight = o.t9_ngram_eos_weight_ + (T9RefiningSentences() ? o.t9_pause_eos_weight_ : 0.0);
   for (const auto& line : states[total]) {
     double rank = line->score;
-    if (o.t9_ngram_ && o.t9_ngram_eos_weight_ > 0)
-      rank += o.t9_ngram_eos_weight_ * o.t9_ngram_->LogProb3(line->lm_prev, line->lm_id, o.t9_ngram_->Eos());
+    if (o.t9_ngram_ && eos_weight > 0)
+      rank += eos_weight * o.t9_ngram_->LogProb3(line->lm_prev, line->lm_id, o.t9_ngram_->Eos());
     final.emplace_back(rank, line);
   }
   std::stable_sort(final.begin(), final.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -1225,8 +1284,10 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
       const auto at_end = row->second.find(static_cast<int>(total));
       if (at_end != row->second.end()) whole = &at_end->second;
     }
+    // With evidence a learned word is the dictionary's word with its picks in its weight, and counts as one here.
     auto system_word = [&](const an<DictEntry>& entry) {
-      return entry && !entry->IsPredictiveMatch() && entry->commit_count <= 0 && std::isfinite(entry->weight) &&
+      return entry && !entry->IsPredictiveMatch() && (evidence_of_keys || entry->commit_count <= 0) &&
+             std::isfinite(entry->weight) &&
              entry->quality_len + 1e-9 >= static_cast<double>(total) &&
              utf8::distance(entry->text.begin(), entry->text.end()) >= 2;
     };
@@ -1274,7 +1335,7 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
     const double kOldPick = 0.5 * std::exp(-300.0 / 200) * (1 - std::exp(-0.005));
     const double present = user_dict ? static_cast<double>(user_dict->tick()) + 1 : 0;
     auto recent = [&](const an<DictEntry>& entry) {
-      const double p = std::min(1.0, std::exp(entry->weight));
+      const double p = std::min(1.0, std::exp(entry->evidence > 0 ? entry->user_weight : entry->weight));
       const double m = present > 0 ? entry->commit_count / present * std::pow(1 - std::exp(-present / 10000), 10) : 0;
       return m < 0.5 ? 0.5 * std::max(0.0, p - m) / (0.5 - m) : 0.0;
     };
@@ -1300,6 +1361,16 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
           best = std::max(best, recent(entry));
       return best;
     };
+    // Which word the recent picks go to: the one used most in the long run (DictEntry::learned), as 26 keys order
+    // learned words since 2026-12-14. Recent picks still say how much to move (κe); two picks of 嘛 no longer give
+    // 嘛 the place of 吗 picked 344 times.
+    auto long_run = [&](const an<T9Line>& line) {
+      double best = 0;
+      for (const auto& entry : learned)
+        if (entry->text == line->text && entry->code == line->code && spelled_word(entry))
+          best = std::max(best, std::max(entry->learned, entry->evidence));
+      return best;
+    };
     auto eligible = [&](const an<T9Line>& line) {
       return line->entry && ((!(line->previous && line->previous->entry) && spelled_word(line->entry)) ||
                              evidence(line) > 0);
@@ -1309,10 +1380,34 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
     for (size_t i = 0; i < final.size(); ++i) {
       if (!eligible(final[i].second)) continue;
       mass = log_add(mass, final[i].first);
-      user[i] = evidence(final[i].second);
-      sum += user[i];
+      sum += evidence(final[i].second);
+      user[i] = long_run(final[i].second);
     }
-    if (sum > 0 && std::isfinite(mass)) {
+    if (evidence_of_keys) {
+      // CyIME (learned_evidence.h, 4.): the rule below gave the word picked most a share κ of the other words'
+      // probability by the user dictionary's recency term, whatever the others had been picked. With evidence every
+      // line of these keys keeps its score and a learned word that reads all the keys gets its picks added, each
+      // worth 1 / t9/learned_code_prior of all the lines together (a tenth: a word picked once or twice does not pass
+      // one that is clearly more usual, learned_evidence.h); picking the other word as often brings the model's order
+      // back.
+      double keys_sum = -std::numeric_limits<double>::infinity();
+      for (const auto& ranked : final) keys_sum = log_add(keys_sum, ranked.first);
+      const T9Line* model_top = final.front().second.get();
+      bool moved = false;
+      for (auto& ranked : final) {
+        double picks = 0;
+        for (const auto& entry : learned)
+          if (entry->text == ranked.second->text && entry->code == ranked.second->code && spelled_word(entry))
+            picks = std::max(picks, entry->evidence);
+        if (!(picks > 0)) continue;
+        ranked.first = cyime::LearnedKeysScore(ranked.first, picks, keys_sum, o.t9_learned_code_prior_);
+        moved = true;
+      }
+      if (moved) {
+        std::stable_sort(final.begin(), final.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        if (final.front().second.get() != model_top) displaced_line = model_top;
+      }
+    } else if (sum > 0 && std::isfinite(mass)) {
       const T9Line* model_top = final.front().second.get();
       const double kappa = o.t9_ngram_user_input_weight_ * sum / (kOldPick + sum);
       const double most = *std::max_element(user.begin(), user.end());
@@ -1454,7 +1549,7 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
   // on its individual words. Other layouts also call this decoder on pause.
   if (o.t9_joint_ && o.t9_ngram_ && !displaced_line && !learned_whole.count(total) &&
       total >= 8 && total == input.size() && is_numeric_input(input))
-    T9ReviewLongSentence(final, total);
+    T9ReviewLongSentence(final, total, evidence);
   // A new domain term can displace the ordinary homophone from the two
   // displayed sentences. Keep the best competing reading of the same
   // syllables when it is close to second, never displacing a learned choice.
@@ -1464,7 +1559,8 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
       return hit.first == total && best.entry && best.previous && best.previous->entry &&
              best.entry->text == hit.second->right && best.previous->entry->text == hit.second->left;
     });
-    if (term && !best.corrected && best.code != final[1].second->code && !final[1].second->entry->commit_count) {
+    if (term && !best.corrected && best.code != final[1].second->code &&
+        (evidence || !final[1].second->entry->commit_count)) {
       for (size_t i = 2; i < final.size() && final[i].first >= final[1].first - std::log(10.0); ++i) {
         const auto& alt = *final[i].second;
         if (alt.corrected || alt.code != best.code || alt.matched_length + 1e-9 < total) continue;
@@ -1499,8 +1595,8 @@ bool T9DecodeJoint(const T9ScriptQuery& q, const T9ScriptOptions& o, bool (*is_n
         line->matched_length + 1e-9 >= total &&
         line->code.size() >= min_kv_syl && line->code.size() <= 36 &&
         (line->code.size() >= 5 || components.size() >= 2) &&
-        !std::any_of(components.begin(), components.end(), [](const auto& part) {
-          return part->entry->commit_count > 0 || part->entry->IsPredictiveMatch();
+        !std::any_of(components.begin(), components.end(), [&](const auto& part) {
+          return (!evidence && part->entry->commit_count > 0) || part->entry->IsPredictiveMatch();
         });
     paths.push_back({*sentence, line->prior, coverage, line.get() == displaced_line, kv_eligible});
     if (paths.size() >= effective_result_budget) break;

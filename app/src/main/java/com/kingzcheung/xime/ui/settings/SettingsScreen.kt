@@ -138,10 +138,17 @@ fun SettingsScreen(
                 onOpenDoublePinyin = { navController.navigate(SettingsRoutes.DoublePinyin) },
                 onOpenAuxCode = { navController.navigate(SettingsRoutes.AuxCode) },
                 onOpenChineseInput = { navController.navigate(SettingsRoutes.ChineseInput) },
-                onOpenEnglishInput = { navController.navigate(SettingsRoutes.EnglishInput) })
+                onOpenEnglishInput = { navController.navigate(SettingsRoutes.EnglishInput) },
+                onOpenJapaneseInput = { navController.navigate(SettingsRoutes.JapaneseInput) })
         }
         composable(SettingsRoutes.ChineseInput) { ChineseInputSettingsContent { navController.popBackStack() } }
         composable(SettingsRoutes.EnglishInput) { EnglishInputSettingsContent { navController.popBackStack() } }
+        composable(SettingsRoutes.JapaneseInput) {
+            JapaneseInputSettingsContent(
+                onBack = { navController.popBackStack() },
+                onOpenLookup = { navController.navigate(SettingsRoutes.Dictionary) },
+            )
+        }
         composable(SettingsRoutes.DoublePinyin) { DoublePinyinSettingsContent { navController.popBackStack() } }
         composable(SettingsRoutes.AuxCode) { AuxCodeSettingsContent { navController.popBackStack() } }
         composable(SettingsRoutes.Schema) {

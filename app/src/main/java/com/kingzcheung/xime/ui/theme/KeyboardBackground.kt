@@ -26,8 +26,9 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -226,9 +227,14 @@ fun Modifier.keyboardBackgroundBelowCard(
     if (!continued || background == null) return keyboardBackground(background, isDark, fallbackColor, frostedGlass)
     val bitmap = if (background.type == "image") rememberThemeImage(themeImageSource(background, isDark)!!) else null
     val motion = LocalKeyboardBackgroundMotion.current
-    var origin by remember { mutableStateOf<Offset?>(null) }
-    return onGloballyPositioned { origin = it.positionInWindow() }.drawWithContent {
-        val frame = origin?.let { o -> card()?.takeIf { it.width > 0f && it.height > 0f }?.translate(-o.x, -o.y) }
+    val view = LocalView.current
+    val windowLoc = remember { IntArray(2) }
+    var rootOrigin by remember { mutableStateOf<Offset?>(null) }
+    return onGloballyPositioned { rootOrigin = it.positionInRoot() }.drawWithContent {
+        val frame = rootOrigin?.let { r ->
+            val o = view.liveWindowPosition(r, windowLoc)
+            card()?.takeIf { it.width > 0f && it.height > 0f }?.translate(-o.x, -o.y)
+        }
         if (background.type == "gradient") {
             val colors = gradientColors(background, isDark)!!
             val (start, end) = gradientLine(background, frame ?: Rect(Offset.Zero, size))
@@ -282,14 +288,19 @@ fun Modifier.keyboardBackgroundBesideCard(
     bottomCorner: Dp = 0.dp,
 ): Modifier {
     @Suppress("NAME_SHADOWING") val background = background.withCurrentSlide()
-    var origin by remember { mutableStateOf<Offset?>(null) }
+    val view = LocalView.current
+    val windowLoc = remember { IntArray(2) }
+    var rootOrigin by remember { mutableStateOf<Offset?>(null) }
     val gradient = background?.takeIf { !frostedGlass.enabled && it.type == "gradient" }?.let { gradientColors(it, isDark) }
     val image = !frostedGlass.enabled && background?.type == "image"
     val imageBackground = background?.takeIf { image }
     val bitmap = imageBackground?.let { themeImageSource(it, isDark) }?.takeIf { it.isNotBlank() }?.let { rememberThemeImage(it) }
     val motion = LocalKeyboardBackgroundMotion.current
-    fun frame(): Rect? = origin?.let { o -> card()?.takeIf { it.width > 0f && it.height > 0f }?.translate(-o.x, -o.y) }
-    val band = onGloballyPositioned { origin = it.positionInWindow() }.drawWithContent {
+    fun frame(): Rect? = rootOrigin?.let { r ->
+        val o = view.liveWindowPosition(r, windowLoc)
+        card()?.takeIf { it.width > 0f && it.height > 0f }?.translate(-o.x, -o.y)
+    }
+    val band = onGloballyPositioned { rootOrigin = it.positionInRoot() }.drawWithContent {
         val f = frame() ?: return@drawWithContent
         val top = CornerRadius(topCorner.toPx())
         val bottom = CornerRadius(bottomCorner.toPx())

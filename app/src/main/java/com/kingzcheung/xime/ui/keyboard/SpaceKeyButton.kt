@@ -189,7 +189,7 @@ fun SpaceKeyButton(
             voiceSpread.animateTo(1f, tween(VOICE_HOLD_SPREAD_MS, easing = FastOutSlowInEasing))
         } else voiceSpread.animateTo(0f, tween(VOICE_HOLD_FADE_MS))
     }
-    // 换语言后空格先写语言名再淡成图标（用户 11-09，像 iOS）；只在平时不写语言名时出现。
+    // 换语言/布局后空格先写名字再淡成图标（用户 11-09，像 iOS；他 12-13 默认这样）；只在平时不写名字时出现。
     val displayName = schemaName.replace("拼音九键", "拼音")
     LaunchedEffect(displayName) { SpaceLanguageFlash.observe(displayName, android.os.SystemClock.uptimeMillis()) }
     val languageFlash = SpaceLanguageFlash.current
@@ -218,7 +218,9 @@ fun SpaceKeyButton(
                 val tapTolerance = maxOf(viewConfiguration.touchSlop, 24.dp.toPx())
                 // 手机九键从空格中央拖到边缘常常不到面板横滑的 60dp。空格自己判断方向，
                 // 超出点按容差就接手，即使手指在长按计时结束前已经开始拖动。
-                val swipeCursorOn = settings.cursorGesture != CursorGestureMode.NONE
+                // 12-13：空格是功能键，不归「键上滑动」管：横滑空格一律移光标（长按照「长按空格」的选择）。
+                // 以前长按空格不移光标时要靠「键盘面板滑动光标」开着才有，它现在是各键盘键上滑动的一项，不再顺带开。
+                val swipeCursorOn = true
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
@@ -490,7 +492,8 @@ fun SpaceKeyButton(
             }
         } else if (cursorActive) {
             SpaceCursorHint(textColor, maxWidth.value, maxHeight.value, density.fontScale, !settings.hideFunctionKeyHints)
-        } else if (!settings.hideFunctionKeyHints && SpaceLanguageFlash.isLanguageName(displayName) && labelSize >= 8f) {
+        } else if (SpaceLanguageFlash.alwaysShowsName(settings.spaceNameFade) &&
+            SpaceLanguageFlash.isLanguageName(displayName) && labelSize >= 8f) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text(displayName, color = textColor,
                     fontSize = labelSize.sp, lineHeight = (labelSize * 1.2f).sp, maxLines = 1, softWrap = false,
@@ -500,7 +503,8 @@ fun SpaceKeyButton(
             }
         } else Box(contentAlignment = Alignment.Center) {
             // 键太矮时方案名会被压成看不清的小点，这时只留空格图标。
-            // 「功能键不显示提示字」开着时空格只留图标（GitHub #11）；刚换语言时语言名占图标的位置，再淡回图标。
+            // 「空格上的布局名换布局后淡出」开着时空格只留图标（GitHub #11 #1115，他 12-13；12-17 起只归这一个开关管）；
+            // 刚换语言/布局时名字占图标的位置，再淡回图标。
             Icon(Icons.Default.SpaceBar, contentDescription = "空格", tint = textColor,
                 modifier = Modifier.size(iconSize.dp).graphicsLayer { alpha = 1f - flashAlpha.value })
             if (flashVisible) {

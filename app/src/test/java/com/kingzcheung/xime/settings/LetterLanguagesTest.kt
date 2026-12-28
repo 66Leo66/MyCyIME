@@ -89,7 +89,8 @@ class LetterLanguagesTest {
             assertTrue(file.name, file.downloadUrl.startsWith("https://github.com/Cyletix/CyIME/releases/download/models/"))
             assertTrue(file.name, file.mirrors.any { it.startsWith(com.kingzcheung.xime.model.DownloadMirrors.CYIME_MODELSCOPE) })
         }
-        assertNull(LetterLanguage.KOREAN.wordsModel)
+        // 韩语 12-14 起也有补全词表（words-ko），和别的语言一样走上面的校验。
+        assertEquals("words-ko", LetterLanguage.KOREAN.wordsModel)
     }
 
     private fun <T> assertNotNullAndGet(value: T?, message: String): T { assertNotNull(message, value); return value!! }

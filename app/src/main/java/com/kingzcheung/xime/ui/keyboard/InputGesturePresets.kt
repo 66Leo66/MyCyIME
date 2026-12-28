@@ -10,23 +10,25 @@ enum class CornerInputChoice(val label: String) {
     SWIPE("滑动输入"),
     /** 滑动出角标，长按弹出字母气泡（大小写、带声调的字母）。原「长按弹出字母气泡」开关。 */
     SWIPE_BUBBLE("滑动＋字母气泡"),
-    /** 长按出上方角标，另一个方向滑动出下方角标。 */
+    /** 长按出上方角标，另一个方向滑动出下方角标（每个键盘的「滑动＋长按」）。 */
     LONG_PRESS("长按输入");
 
-    /** 选它时写回的值；选「长按输入」照旧顺带打开九键拂动（[InputGestureLocks.withSymbolInputMode]）。 */
-    fun applyTo(settings: KeyboardInputPreferences): KeyboardInputPreferences = when (this) {
-        SWIPE -> InputGestureLocks.withSymbolInputMode(settings, SymbolInputMode.SWIPE_UP).copy(letterLongPressMenu = false)
-        SWIPE_BUBBLE -> InputGestureLocks.withSymbolInputMode(settings, SymbolInputMode.SWIPE_UP).copy(letterLongPressMenu = true)
-        LONG_PRESS -> InputGestureLocks.withSymbolInputMode(settings, SymbolInputMode.LONG_PRESS).copy(letterLongPressMenu = false)
+    /** 新手页那一题对应的每键盘角标方式（12-18 起每个键盘单独存，新手页一次改四个）。 */
+    val cornerMode: CornerMode get() = when (this) {
+        SWIPE -> CornerMode.SWIPE
+        SWIPE_BUBBLE -> CornerMode.SWIPE_BUBBLE
+        LONG_PRESS -> CornerMode.SWIPE_LONG
     }
 
+    /** 选它时写回的值：四个键盘的角标方式一起改，不碰「键上手势」的开关。 */
+    fun applyTo(settings: KeyboardInputPreferences): KeyboardInputPreferences = settings.withCornerModeAll(cornerMode)
+
     companion object {
-        /** 角标“长按”时长按总是出角标，气泡出不来；加锁以前两个都开着的，照实际效果认作「长按输入」。 */
-        fun of(settings: KeyboardInputPreferences): CornerInputChoice = when {
-            InputGestureLocks.glideCornerLock(settings) != null -> LONG_PRESS
-            settings.symbolInputMode == SymbolInputMode.LONG_PRESS -> LONG_PRESS
-            settings.letterLongPressMenu -> SWIPE_BUBBLE
-            else -> SWIPE
+        /** 新手页显示哪一个：照中文 26 键的方式（「仅长按」算作「长按」）。 */
+        fun of(settings: KeyboardInputPreferences): CornerInputChoice = when (settings.cornerModes[SlideKeyboard.CHINESE_LETTERS]) {
+            CornerMode.SWIPE_LONG, CornerMode.LONG_ONLY -> LONG_PRESS
+            CornerMode.SWIPE_BUBBLE -> SWIPE_BUBBLE
+            CornerMode.SWIPE -> SWIPE
         }
     }
 }
@@ -89,7 +91,9 @@ enum class KeySlideMode(val title: String, val summary: String) {
                     strokeAssistSlide = false,
                     keyboardHandwriting = false,
                 )
-                CORNER_SYMBOL -> base.copy(cornerSymbolInput = enabled)
+                // 旧备份的「角标符号」：四个键盘的「输入角标」一起开关（12-18 起没有总开关）。
+                CORNER_SYMBOL -> base.copy(keySlides = SlideKeyboard.entries.fold(base.keySlides) { acc, kb ->
+                    if (enabled) acc.with(kb, KeySlide.CORNER) else acc.without(kb, KeySlide.CORNER) })
                 FLICK -> base.copy(t9FlickLetters = enabled)
                 GLIDE -> if (!enabled) base.copy(
                     glideTyping = false,
@@ -112,7 +116,7 @@ enum class KeySlideMode(val title: String, val summary: String) {
 
         fun lockFor(settings: KeyboardInputPreferences, mode: KeySlideMode): InputGestureLock? =
             if (mode == NONE || settings.cursorGesture != CursorGestureMode.KEYBOARD) null
-            else InputGestureLock(InputGestureLock.Option.GLIDE_TYPING, true, "键盘面板滑动光标")
+            else InputGestureLock(InputGestureLock.Option.GLIDE_TYPING, true, KeySlide.CURSOR.label)
     }
 }
 
@@ -169,7 +173,8 @@ enum class LetterDragChoice(val label: String) {
  * 也没有开整个键盘滑动移光标。只在中文 26 键（全拼、双拼）上手写，见 KeyboardLayout。
  */
 val KeyboardInputPreferences.keyboardHandwritingActive: Boolean
-    get() = keyboardHandwriting && !chineseGlideActive && cursorGesture != CursorGestureMode.KEYBOARD
+    // 12-13 起按键盘选（KeySlides）：键盘上那份里一个键盘只会开一种，开着就是在起作用。
+    get() = keyboardHandwriting
 
 /** 键帽上的字母：原「字母键显示大写」「中文键盘字母显示大写」两个互锁开关。 */
 enum class KeyLabelCaseChoice(val label: String) {
@@ -199,24 +204,26 @@ enum class KeyLabelCaseChoice(val label: String) {
 object CursorChoices {
     val spaceHoldChoices = listOf(SpaceHoldAction.CURSOR, SpaceHoldAction.REPEAT, SpaceHoldAction.VOICE_TOGGLE)
 
+    /** 有键盘开着「移动光标」时 cursorGesture 是 KEYBOARD，长按空格那一项记在 spaceHold（见 withLegacyFromSlides）。 */
     fun spaceHold(settings: KeyboardInputPreferences): SpaceHoldAction = settings.effectiveSpaceHold
 
-    /** 选「移动光标」：整个键盘滑动随之关掉（两个都要占手指拖动）；选另两项沿用 [KeyboardInputPreferences.withSpaceHold]。 */
-    fun withSpaceHold(settings: KeyboardInputPreferences, action: SpaceHoldAction): KeyboardInputPreferences =
-        if (action == SpaceHoldAction.CURSOR) settings.copy(cursorGesture = CursorGestureMode.SPACE)
-        else settings.withSpaceHold(action)
-
-    fun keyboardSwipe(settings: KeyboardInputPreferences): Boolean = settings.cursorGesture == CursorGestureMode.KEYBOARD
-
-    /** 开关不能开的原因：长按空格正在移动光标，或被滑行输入锁住。 */
-    fun keyboardSwipeLock(settings: KeyboardInputPreferences): String? = when {
-        keyboardSwipe(settings) -> null
-        settings.cursorGesture == CursorGestureMode.SPACE -> "长按空格已经用来移动光标，上面换成连续空格或语音才能开"
-        else -> InputGestureLocks.lockFor(settings, InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD)?.message
+    /** 长按空格选「移动光标」不再关掉键盘滑动移光标（12-13：那是各键盘「键上滑动」的一项，互不影响）。 */
+    fun withSpaceHold(settings: KeyboardInputPreferences, action: SpaceHoldAction): KeyboardInputPreferences = when {
+        action == SpaceHoldAction.CURSOR && settings.cursorGesture == CursorGestureMode.KEYBOARD -> settings.copy(spaceHold = action)
+        action == SpaceHoldAction.CURSOR -> settings.copy(spaceHold = action, cursorGesture = CursorGestureMode.SPACE)
+        settings.cursorGesture == CursorGestureMode.KEYBOARD -> settings.copy(spaceHold = action)
+        else -> settings.withSpaceHold(action)
     }
 
+    /** 有没有键盘开着「移动光标」。 */
+    fun keyboardSwipe(settings: KeyboardInputPreferences): Boolean = settings.keySlides.any(KeySlide.CURSOR)
+
+    /** 不再有锁（12-13）：键盘滑动移光标在各键盘「键上滑动」里选，和长按空格互不影响。 */
+    fun keyboardSwipeLock(@Suppress("UNUSED_PARAMETER") settings: KeyboardInputPreferences): String? = null
+
+    /** 旧开关的写法：开 = 每个键盘都加上「移动光标」（角标照旧，和它冲突的滑行、选字母、拂动、手写关掉）；关 = 拿掉（[toggleKeySlide]）。 */
     fun withKeyboardSwipe(settings: KeyboardInputPreferences, on: Boolean): KeyboardInputPreferences =
-        settings.copy(cursorGesture = if (on) CursorGestureMode.KEYBOARD else CursorGestureMode.NONE)
+        SlideKeyboard.entries.fold(settings) { acc, kb -> acc.toggleKeySlide(kb, KeySlide.CURSOR, on) }
 }
 
 /** 一个被锁住的选项值：[option] 不能设成 [lockedValue]，原因是 [by] 这个设置。 */
@@ -254,7 +261,7 @@ object InputGestureLocks {
     /** 九键滑行锁角标时写的名字；设置页据此只说九键的事（26 键字母键不受它影响，照自己的滑行开关）。 */
     const val T9_GLIDE_LOCK = "九键滑行"
     /** 键盘手写锁角标、键盘滑动光标时写的名字（12-08 统一为五选一标题）。 */
-    const val KEYBOARD_HANDWRITING_LOCK = "键盘手写"
+    const val KEYBOARD_HANDWRITING_LOCK = "键上手写"
     const val FLICK_SLIDE_LOCK = "拂动输入"
     const val STROKE_ASSIST_LOCK = "笔画辅助"
     /** 锁定提示里写的两项设置名：「」里的名字点一下跳过去（见 SettingsJumps），改名时同步改设置页和搜索索引。 */
@@ -266,36 +273,8 @@ object InputGestureLocks {
         settings.voiceSwipeCancel && settings.effectiveSpaceHold == SpaceHoldAction.VOICE_TOGGLE
 
     fun of(settings: KeyboardInputPreferences): List<InputGestureLock> = buildList {
-        if (settings.t9GlideTyping && settings.cursorGesture != CursorGestureMode.KEYBOARD) {
-            add(InputGestureLock(InputGestureLock.Option.T9_FLICK_LETTERS, true, "九键滑行"))
-        } else if (settings.symbolInputMode == SymbolInputMode.LONG_PRESS) {
-            add(InputGestureLock(InputGestureLock.Option.T9_FLICK_LETTERS, false, "按键角标的符号和数字：长按输入"))
-        }
-        // 26 键滑行/键盘手写开着时字母键往任何方向滑都归滑行或手写，角标的滑动输入用不了：锁在「长按输入」，写明是谁锁的（11-08）。
-        // 九键滑行在 2～9 键使用「大写 数字 小写」松手触发气泡，不再锁全局角标输入方式（12-10）。
-        when {
-            settings.englishGlideActive ->
-                add(InputGestureLock(InputGestureLock.Option.SYMBOL_INPUT_MODE, SymbolInputMode.SWIPE_UP, "英文滑行"))
-            settings.chineseGlideActive ->
-                add(InputGestureLock(InputGestureLock.Option.SYMBOL_INPUT_MODE, SymbolInputMode.SWIPE_UP, "中文滑行"))
-            settings.keyboardHandwritingActive ->
-                add(InputGestureLock(InputGestureLock.Option.SYMBOL_INPUT_MODE, SymbolInputMode.SWIPE_UP, KEYBOARD_HANDWRITING_LOCK))
-        }
-        if (settings.glideTyping) {
-            add(InputGestureLock(InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD, "英文滑行"))
-        } else if (settings.chineseGlideTyping) {
-            add(InputGestureLock(InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD, "中文滑行"))
-        } else if (settings.t9GlideTyping) {
-            add(InputGestureLock(InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD, "九键滑行"))
-        } else if (settings.keyboardHandwritingActive) {
-            add(InputGestureLock(InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD, KEYBOARD_HANDWRITING_LOCK))
-        } else if (settings.strokeAssistSlideActive) {
-            add(InputGestureLock(InputGestureLock.Option.CURSOR_GESTURE, CursorGestureMode.KEYBOARD, STROKE_ASSIST_LOCK))
-        }
-        if (settings.cursorGesture == CursorGestureMode.KEYBOARD) {
-            add(InputGestureLock(InputGestureLock.Option.GLIDE_TYPING, true, "键盘面板滑动光标"))
-            add(InputGestureLock(InputGestureLock.Option.KEYBOARD_HANDWRITING, true, "键盘面板滑动光标"))
-        }
+        // 12-13 起键上滑动按键盘选（KeySlides）：滑行、拂动、笔画、键盘手写、键盘滑动光标、角标之间不再有锁，
+        // 选了哪个就是哪个，只改那一类键盘；以前这里的全局锁会把别的语言、别的键盘一起锁住（他 12-13「纯纯的 bug」）。
         if (settings.doublePinyinSemicolonOnShift) {
             add(InputGestureLock(InputGestureLock.Option.SHIFT_SYLLABLE_SPLIT, true, "ing 放在 Shift 键上"))
         } else if (settings.shiftSyllableSplit) {
@@ -312,14 +291,9 @@ object InputGestureLocks {
         // 「辅」已统一移到候选栏，不再占 26/14 键 Shift 或九键「符」，因此不再与「Shift 键分词」互锁（12-08）。
     }
 
-    /** 选“长按”角标时顺带打开九键拂动（否则九键没法选字母）；设置页改角标方式时用它代替直接 copy。 */
+    /** 改角标方式（四个键盘一起）：长按 = 「滑动＋长按」，滑动 = 「滑动输入」；不顺带打开九键拂动。 */
     fun withSymbolInputMode(settings: KeyboardInputPreferences, mode: SymbolInputMode): KeyboardInputPreferences =
-        settings.copy(symbolInputMode = mode,
-            t9FlickLetters = settings.t9FlickLetters || mode == SymbolInputMode.LONG_PRESS)
-
-    /** 角标的滑动输入被 26 键滑行锁住时返回那把锁（设置页置灰「滑动输入」两张卡并说明原因）。 */
-    fun glideCornerLock(settings: KeyboardInputPreferences): InputGestureLock? =
-        lockFor(settings, InputGestureLock.Option.SYMBOL_INPUT_MODE, SymbolInputMode.SWIPE_UP)
+        settings.withCornerModeAll(if (mode == SymbolInputMode.LONG_PRESS) CornerMode.SWIPE_LONG else CornerMode.SWIPE)
 
     /** 这个值能不能选；不能选时返回锁的原因，设置页据此置灰并显示 [InputGestureLock.message]。 */
     fun lockFor(settings: KeyboardInputPreferences, option: InputGestureLock.Option, value: Any): InputGestureLock? =

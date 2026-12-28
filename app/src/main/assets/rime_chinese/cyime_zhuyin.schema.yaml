@@ -54,6 +54,8 @@ engine:
   # 雾凇词库出来的还是简体（开心 → 😄，时间 → 15:35）。注音原来没接，开了也不出（用户反馈 11-12）。
   # 希腊字母按拼音编码认，注音的大千键码对不上，不接。
   filters:
+    # 生僻字接在同读音最少见的规范字后面（12-14，lua/cyime_rare_order.lua）。
+    - lua_filter@*cyime_rare_order
     - cyime_datetime
     - simplifier@emoji
     - simplifier@cyime_symbols

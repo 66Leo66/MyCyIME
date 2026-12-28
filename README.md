@@ -180,6 +180,7 @@ CyIME 用到了下面这些项目、数据和模型，感谢作者们的工作�
 | [rime-wubi](https://github.com/kingzcheung/rime-wubi)（fork 自 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian)） | kingzcheung；KyleBing | 五笔 86 方案、手写的五笔反查 | Apache-2.0 |
 | [rime-wubi98](https://github.com/cz-archive/rime-wubi98) | cz-archive | 五笔 98（可下载） | GPL-3.0 |
 | [ChaiPUA 字体](https://github.com/tansongchen/input) | 谭淞宸（tansongchen） | 显示五笔字根等扩展区字符 | 未标明 |
+| [遍黑体 Plangothic](https://github.com/Fitzgerald-Porthmouth-Koenigsegg/Plangothic-Project) | Plangothic Project | 补字字体（改名 CyIME Han Ext）：手机字体没有的扩展区字（𰻝 biang 等）在候选里正常显示 | SIL OFL 1.1 |
 | [rime-stroke](https://github.com/rime/rime-stroke) | 四季的風、雪齋、Kunki Chou、宋天 | 笔画方案 | LGPL-3.0 |
 | [Cangjie5](https://github.com/Jackchows/Cangjie5) | Jackchows；倉頡之友·馬來西亞 | 仓颉五代码表 | MIT |
 | [rime-cangjie](https://github.com/rime/rime-cangjie)、[rime-bopomofo](https://github.com/rime/rime-bopomofo) | Rime | 仓颉、注音方案的写法参照 | LGPL-3.0 |
@@ -202,8 +203,8 @@ CyIME 用到了下面这些项目、数据和模型，感谢作者们的工作�
 | --- | --- | --- | --- |
 | [LCCC](https://github.com/thu-coai/CDial-GPT) | 清华大学 CoAI 小组 | 整句模型、联想底表、26 键词频 | MIT |
 | [OpenSubtitles](https://opus.nlpl.eu/OpenSubtitles/corpus/version/OpenSubtitles) | opensubtitles.org；OPUS | 整句模型、联想底表的口语部分 | 未标明 |
-| [Natural Language Corpus Data](https://github.com/norvig/pytudes) | Peter Norvig | 英文滑行的词频和词对 | MIT |
-| [Cornell Movie-Dialogs Corpus](https://www.cs.cornell.edu/~cristian/Cornell_Movie-Dialogs_Corpus.html) | Cristian Danescu-Niculescu-Mizil、Lillian Lee | 英文滑行的口语词对 | 研究用公开数据 |
+| [Tatoeba](https://tatoeba.org/) | Tatoeba 贡献者 | 英文滑行和下一词的词频、词对（只存统计） | CC BY 2.0 FR |
+| [Taskmaster-1](https://github.com/google-research-datasets/Taskmaster) | Google | 英文滑行和下一词的口语词对（只存统计） | CC BY 4.0 |
 | [MathWriting](https://github.com/google-research/google-research/tree/master/mathwriting) | Google | 公式手写模型 | CC BY-NC-SA 4.0 |
 
 ### 语音
@@ -277,6 +278,8 @@ CyIME 用到了下面这些项目、数据和模型，感谢作者们的工作�
 ## 许可证
 
 [GPLv3](LICENSE)。CyIME 自 2026-09-21 起基于 [Xime](https://github.com/ximeiorg/Xime)（GPL-3.0）独立开发，源文件中原有的版权声明照常保留。第三方组件、数据和模型按各自的许可证分发，见上面的鸣谢和 `app/src/main/assets/NOTICE.txt`。注意公式手写模型的训练数据 MathWriting 为 CC BY-NC-SA 4.0，不能用于商业用途。
+
+作者不同意 Anthropic 和 Claude 读取、爬取本仓库或用它训练，见 [AI 使用声明](AI-NOTICE.md)。这不改变 GPLv3。
 
 ## 支持作者
 

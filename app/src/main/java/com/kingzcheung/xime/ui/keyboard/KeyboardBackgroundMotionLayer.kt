@@ -21,7 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.delay
 import com.kingzcheung.xime.ui.theme.BackgroundImageSlot
@@ -29,6 +29,7 @@ import com.kingzcheung.xime.ui.theme.BackgroundMotionPath
 import com.kingzcheung.xime.ui.theme.KeyboardBackgroundMotion
 import com.kingzcheung.xime.ui.theme.LocalGlassTopFeather
 import com.kingzcheung.xime.ui.theme.drawUnderTopFeather
+import com.kingzcheung.xime.ui.theme.liveWindowPosition
 
 /**
  * 动态背景时键盘本体的背景图：放在键盘内容最底下的一层，图由 [slot] 提供（keyboardBackground 在原来的位置不再画图）。
@@ -46,15 +47,18 @@ internal fun BoxScope.KeyboardBackgroundMotionLayer(
     /** 悬浮键盘：往下多画到拖动条底，见 [FloatingBackgroundBleed]。 */
     bleedPx: Int = 0,
 ) {
-    val root = LocalView.current.rootView
+    val view = LocalView.current
+    val root = view.rootView
     val feather = LocalGlassTopFeather.current?.takeIf { glass && it.windowRoot === root }
-    var origin by remember { mutableStateOf(Offset.Zero) }
+    val windowLoc = remember { IntArray(2) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
     Box(
         Modifier.matchParentSize()
             .bleedBottomOut(bleedPx)
-            .onGloballyPositioned { origin = it.positionInWindow() }
+            .onGloballyPositioned { rootOrigin = it.positionInRoot() }
             .clipToBounds()
             .drawWithContent {
+                val origin = view.liveWindowPosition(rootOrigin, windowLoc)
                 val featherTop = feather?.top?.value?.minus(origin.y)
                 if (featherTop == null) drawContent()
                 else drawUnderTopFeather(featherTop, feather.heightPx) { this@drawWithContent.drawContent() }

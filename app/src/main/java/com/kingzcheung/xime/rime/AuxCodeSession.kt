@@ -27,6 +27,9 @@ internal class AuxCodeSession {
 
     fun conditions(): List<Condition> = conditions.toList()
 
+    /** 只有键上划下 / 笔画行点下的笔画（横竖撇点折），没开着补码：辅助码开关都关着时也要留到上屏。 */
+    fun strokesOnly(): Boolean = openOffset == null && conditions.all { c -> c.codes.all { it in "HSPNZ" } }
+
     fun reset() { conditions.clear(); snapshot = ""; openOffset = null; autoClosedOffset = null }
 
     /** 输入变了：去掉够不着或前面改过的条件。返回有没有变化。 */
@@ -112,6 +115,25 @@ internal class AuxCodeSession {
         put(offset, current + shape)
         return true
     }
+
+    /**
+     * 键盘上划笔画、展开页笔画行（12-13 他：两套笔画筛选要统一）：给当前输入结尾那个字加一笔，不打开补码态，
+     * 后面的字母照常是拼音；和「辅」小键盘的笔画是同一条条件，整句候选都按它筛，退格一笔一笔退。
+     */
+    fun addStrokeAtEnd(input: String, stroke: Char): Boolean {
+        if (stroke !in "HSPNZ" || input.isEmpty()) return false
+        prune(input)
+        if (openOffset == input.length) return add(stroke)
+        if (openOffset != null) close()
+        autoClosedOffset = null
+        val offset = input.length
+        snapshot = input
+        put(offset, codesAt(offset) + stroke)
+        return true
+    }
+
+    /** 开着的那条还没补任何码。 */
+    fun openCodesEmpty(): Boolean = openOffset?.let { codesAt(it).isEmpty() } ?: false
 
     fun shapeCount(): Int = openOffset?.let { o -> codesAt(o).count(::isShape) } ?: 0
 

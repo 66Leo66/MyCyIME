@@ -71,15 +71,21 @@ def mirror_path(url: str) -> str | None:
 
 
 def external_files() -> list[tuple[str, str]]:
-    """商店目录和内置方案目录里写了 sha256 的 GitHub 文件：(地址, sha256)。"""
+    """商店方案/插件目录和内置方案目录里写了 sha256 的 GitHub 文件：(地址, sha256)。"""
     found: dict[str, str] = {}
-    for index in STORE.glob("*/index.yaml"):
+    for index in (STORE / "rimes/index.yaml", STORE / "plugins/index.yaml"):
+        if not index.is_file():
+            continue
         text = index.read_text(encoding="utf-8")
         for m in re.finditer(r'url:\s*"?([^"\s]+)"?\s*\n\s*sha256:\s*"?([0-9a-fA-F]{64})', text):
             found[m.group(1)] = m.group(2).lower()
     text = CURATED.read_text(encoding="utf-8")
-    for m in re.finditer(r'url\s*=\s*"([^"]+)",\s*\n\s*sha256\s*=\s*"([0-9a-fA-F]{64})"', text):
-        found[m.group(1)] = m.group(2).lower()
+    consts = {m.group(1): m.group(2).lower()
+              for m in re.finditer(r'const\s+val\s+([A-Z0-9_]+)\s*=\s*"([0-9a-fA-F]{64})"', text)}
+    for m in re.finditer(r'url\s*=\s*"([^"]+)",\s*\n\s*sha256\s*=\s*(?:"([0-9a-fA-F]{64})"|([A-Z0-9_]+))', text):
+        digest = (m.group(2) or consts.get(m.group(3) or "", "")).lower()
+        if SHA.fullmatch(digest):
+            found[m.group(1)] = digest
     own = ("https://raw.githubusercontent.com/Cyletix/CyIME/main/store/",)
     return [(u, s) for u, s in sorted(found.items()) if mirror_path(u) and not u.startswith(own)]
 
@@ -296,12 +302,86 @@ def cmd_app(args) -> None:
         print(f"国内下载页：{MODELSCOPE_PAGE}（app/{tag}/）")
 
 
+def active_catalog_expectations() -> tuple[dict[str, str], dict[str, str]]:
+    """从模型目录源码提取所有未停用（retired != true）的 GitHub Release `models` 文件与魔搭根目录文件及预期 sha256。"""
+    gh_rel = f"https://github.com/{GITHUB_REPO}/releases/download/models/"
+    gh_expected: dict[str, str] = {}
+    ms_expected: dict[str, str] = {}
+    for path in CATALOG_FILES:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        text = text.replace('RELEASE + "', f'"{gh_rel}')
+        text = text.replace('DownloadMirrors.CYIME_MODELSCOPE + "', f'"{RESOLVE}')
+        # 按 ModelVersion( 分段，跳过 retired = true 的历史兼容条目
+        parts = [m.start() for m in re.finditer(r"ModelVersion\(", text)]
+        for i, start in enumerate(parts):
+            chunk = text[start:parts[i + 1] if i + 1 < len(parts) else len(text)]
+            head = chunk.split("files =", 1)[0]
+            if re.search(r"\bretired\s*=\s*true\b", head):
+                continue
+            arch_sha = re.search(r'sha256\s*=\s*"([0-9a-fA-F]{64})"', head)
+            if arch_sha:
+                digest = arch_sha.group(1).lower()
+                for u in re.findall(r'"(https://[^"]+)"', head):
+                    if u.startswith(gh_rel):
+                        gh_expected[u[len(gh_rel):]] = digest
+                    elif u.startswith(RESOLVE):
+                        ms_expected[u[len(RESOLVE):]] = digest
+            fstarts = [m.start() for m in re.finditer(r"ModelFile\(", chunk)]
+            for j, fs in enumerate(fstarts):
+                fchunk = chunk[fs:fstarts[j + 1] if j + 1 < len(fstarts) else len(chunk)]
+                fsha = SHA.search(fchunk)
+                if not fsha:
+                    continue
+                digest = fsha.group(0).lower()
+                for u in re.findall(r'"(https://[^"]+)"', fchunk):
+                    if u.startswith(gh_rel):
+                        gh_expected[u[len(gh_rel):]] = digest
+                    elif u.startswith(RESOLVE):
+                        ms_expected[u[len(RESOLVE):]] = digest
+    return gh_expected, ms_expected
+
+
 def cmd_check(args) -> None:
     bad = 0
     pairs = [(RESOLVE + "store/mirror/" + mirror_path(u), s) for u, s in external_files()]
-    for index in STORE.glob("*/index.yaml"):
-        rel = index.relative_to(ROOT).as_posix()
-        pairs.append((RESOLVE + rel, sha256(index)))
+    for store_file in sorted(STORE.rglob("*")):
+        if store_file.is_file():
+            rel = store_file.relative_to(ROOT).as_posix()
+            pairs.append((RESOLVE + rel, sha256(store_file)))
+    word_updates = ROOT / "app/src/main/assets/cell_dictionaries/word_updates.json"
+    if word_updates.is_file():
+        rel = word_updates.relative_to(ROOT).as_posix()
+        pairs.append((RESOLVE + rel, sha256(word_updates)))
+
+    # 核对 GitHub Release `models` 与魔搭仓库文件树上的全部在用模型/补全词表（秒级校验存在性与 sha256）。
+    gh_expected, ms_expected = active_catalog_expectations()
+    try:
+        gh_rel = fetch_json(f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/models",
+                            {"Accept": "application/vnd.github+json"})
+        gh_map = {a["name"]: (a.get("digest") or "")[7:].lower()
+                  for a in gh_rel.get("assets", []) if (a.get("digest") or "").startswith("sha256:")}
+        for name, digest in sorted(gh_expected.items()):
+            ok = gh_map.get(name) == digest
+            print("ok " if ok else "BAD", f"github-models:{name}")
+            bad += 0 if ok else 1
+    except Exception as e:  # noqa: BLE001
+        print("BAD github-models release API:", e)
+        bad += 1
+
+    try:
+        ms_tree = fetch_json(f"https://www.modelscope.cn/api/v1/models/{REPO_ID}/repo/files?Recursive=true")
+        ms_map = {f["Path"]: (f.get("Sha256") or "").lower()
+                  for f in ms_tree.get("Data", {}).get("Files", []) if f.get("Type") != "tree"}
+        for rel, digest in sorted(ms_expected.items()):
+            ok = ms_map.get(rel) == digest
+            print("ok " if ok else "BAD", f"modelscope:{rel}")
+            bad += 0 if ok else 1
+    except Exception as e:  # noqa: BLE001
+        print("BAD modelscope tree API:", e)
+        bad += 1
+
     # 安装包很大，只看清单里的每个文件能不能开始下载；内容在上传前已核对过 sha256。
     try:
         for release in fetch_json(RESOLVE + APP_MANIFEST):

@@ -136,6 +136,14 @@ class T9InputController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
+     * 按键结果交回主线程只走这个：异步消息，不被同步屏障挡住（12-15 平板 20261624）。松手时只改绘制层的 invalidate 会
+     * 立刻放同步屏障、一直挡到下一帧 doFrame；普通 post 的结果就要等那一帧画完才上屏，九键每键多等约 4 毫秒
+     * （handoff 中位 0.4 → 4.0）。26 键的结果走协程 Dispatchers.Main，本来就是异步消息，所以不受影响。
+     * 只给这一条用，别的 post 顺序照旧。
+     */
+    private val resultHandler = Handler.createAsync(Looper.getMainLooper())
+
+    /**
      * UI 刷新代际号：每次发起刷新自增。异步 post 到达 Main 时若代际已过期则丢弃，
      * 防止「同步刷新（如右选）→ 旧的异步刷新 post 后执行」把 UI 回退到旧状态。
      */
@@ -295,7 +303,7 @@ class T9InputController(
         val composition = finalResult.toComposition().also { it.traceEventId = traceId }
         val gen = uiGeneration.incrementAndGet()
         KeyLatencyProbe.posted(finalResult.inputText.length)
-        mainHandler.post {
+        resultHandler.post {
             if (!accepts(admission, epoch) || gen != uiGeneration.get()) {
                 InputLatencyTrace.finish(traceId, "superseded")
                 return@post

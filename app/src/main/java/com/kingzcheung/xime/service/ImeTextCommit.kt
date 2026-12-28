@@ -276,7 +276,7 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
                 return@literal
             }
             if (owner != service.uiState.value.inputSessionId) return@literal
-            // 数字后面点全角标点「。」「，」（日语含「、」）：开着开关时先上半角（3.14、1,000），接着打非数字再转全角；
+            // 数字后面点全角标点「。」「，」「：」（日语含「、」）：开着开关时先上半角（3.14、1,000、12:30），接着打非数字再转全角；
             // 关着开关时原样上屏全角，同时记下一次退格可转半角（见 DigitSeparatorGuess）。
             val digitSpec = if (!hardware && !emailDomain && paired == literal &&
                 engine.getInput().isEmpty() && service.t9PartialSegments.isEmpty())
@@ -318,7 +318,7 @@ internal class ImeTextCommit(private val service: XimeInputMethodService) {
             !ui.inputTarget.isInternal && !service.keyRouter.usesDirectFieldInput && !service.isTerminalEditor()
     }
 
-    /** 数字后的句号、逗号先半角再看下一个字（[DigitSeparatorGuess]）。 */
+    /** 数字后的句号、逗号、冒号先半角再看下一个字（[DigitSeparatorGuess]）。 */
     internal fun digitSeparatorAllowed(): Boolean =
         digitSeparatorContextAllowed() &&
             com.kingzcheung.xime.settings.SettingsPreferences.isDigitSmartPunctuationEnabled(service)

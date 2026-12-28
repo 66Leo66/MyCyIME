@@ -115,7 +115,9 @@ class CangjieSchemeTest {
             val filters = repoFile("src/main/assets/rime_chinese/$file.schema.yaml").readText()
                 .substringAfter("  filters:\n").substringBefore("\n\n").lines().filter { it.trim().startsWith("- ") }.map { it.trim().removePrefix("- ") }
             // 日文汉字、韩文汉字、粤语字的开关（11-20）在最前面，关着时那些字不出。
-            assertEquals(file, listOf("lua_filter@*cyime_char_lists", "simplifier", "single_char_filter", "uniquifier"), filters)
+            // 12-13 起中文输出的时间日期、表情、符号名、化学式也接到仓颉（放在单字提前之后、去重之前）。
+            assertEquals(file, listOf("lua_filter@*cyime_char_lists", "simplifier", "single_char_filter",
+                "cyime_datetime", "simplifier@emoji", "simplifier@cyime_symbols", "simplifier@cyime_chemistry", "uniquifier"), filters)
         }
     }
 }

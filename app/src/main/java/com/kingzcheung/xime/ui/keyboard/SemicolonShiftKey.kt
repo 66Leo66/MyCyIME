@@ -22,7 +22,9 @@ internal fun awaitsDoublePinyinFinal(input: String): Boolean =
  * - 开启形码表（小鹤形码 / 自然码辅助码）、双拼直接辅助、`;` 分号引导、大写字母触发或数字直接打声调，均**不会**强制显示「辅」；
  * - 仅当用户显式开启「候选栏显示『辅』键」（[chipTriggerEnabled]），且当前至少有一项可通过「辅」输入的辅助码（[strokeToneEnabled] 或 [shapeAuxActive]）时，
  *   在中文拼音组词中显示「辅」；
- * - 若补码会话已处于打开态（[auxCodeOpen]），始终显示以便收起。
+ * - 补码会话开着（[auxCodeOpen]）时也只在开了这个开关时显示，以便收起；用 `;` 引导、大写字母、数字声调打开的补码不出「辅」键，
+ *   组字区的「辅 …」标签照常显示补了什么（12-13 他：「没开双拼、开了小鹤形码，怎么还显示『辅』」——分号引导在选了形码表后默认开，
+ *   组词中按 ; 或从角标打 ；会打开补码，以前这里先看 [auxCodeOpen] 就强制出了「辅」键）。
  */
 internal fun auxCodeChipShown(
     layoutSupports: Boolean,
@@ -34,9 +36,8 @@ internal fun auxCodeChipShown(
     strokeToneEnabled: Boolean,
     shapeAuxActive: Boolean,
 ): Boolean {
-    if (!layoutSupports || isAsciiMode) return false
+    if (!layoutSupports || isAsciiMode || !chipTriggerEnabled) return false
     if (auxCodeOpen) return true
-    if (!chipTriggerEnabled) return false
     if (!strokeToneEnabled && !shapeAuxActive) return false
     return isComposing && inputText.isNotEmpty()
 }

@@ -91,7 +91,7 @@ class KeyboardSurfaceConsistencyTest {
         val kana = Regex("[\\u3040-\\u309F\\u30A0-\\u30FF]")
         val literal = Regex("\"([^\"\\n]*)\"")
         val allowed = setOf("あいう")
-        val found = uiFiles().filterNot { it.name.startsWith("JapaneseKana") || it.name.startsWith("JapaneseChoonpu") || it.name.startsWith("Kana") }.flatMap { file ->
+        val found = uiFiles().filterNot { it.name.startsWith("JapaneseKana") || it.name.startsWith("JapaneseChoonpu") || it.name.startsWith("JapaneseFiftyTone") || it.name.startsWith("Kana") }.flatMap { file ->
             file.readLines().mapIndexedNotNull { i, line ->
                 val trimmed = line.trim()
                 if (trimmed.startsWith("//") || trimmed.startsWith("*")) return@mapIndexedNotNull null
@@ -113,7 +113,9 @@ class KeyboardSurfaceConsistencyTest {
                 // 滑行实时预览（#235）：独立会话的结果，编码已按它的首选算好，首选就是高亮的那个。
                 "inputText = liveGlide.inputText, preeditText = liveGlide.preeditText"),
             // CandidateBarState 里的 preeditText 已经是 shownPreedit 的结果。
-            "CandidateBar.kt" to listOf("it.preeditText.ifEmpty { it.inputText }"),
+            "CandidateBar.kt" to listOf("it.preeditText.ifEmpty { it.inputText }",
+                // 编码不显示在候选栏时只留辅助码状态（辅 …）。
+                "extractTrailingAuxCodeLabel(it.preeditText)"),
             // 按住 !@# 点删除：只判断是不是还在打字，不是显示。
             "T9KeyboardLayout.kt" to listOf("it.isComposing || it.inputText.isNotEmpty() || it.preeditText.isNotEmpty()"),
         )

@@ -287,4 +287,64 @@ class OneHandedSideRailRenderTest {
         rule.waitForIdle()
         rule.onNodeWithTag("fixed-keyboard-card").assertExists()
     }
+
+    /**
+     * 发版前 P0 门禁（1.16.10 首帧宽 0 闪退）：宿主宽高走一遍 0、0.5、1、411、960、2048 dp，
+     * 固定/悬浮都试，每次改尺寸后只推进 16 ms，让动画停在中间帧，再推进到结束。任何一帧抛异常测试就失败。
+     */
+    @Test fun everyHostSizeAndAnimationFrameRendersWithoutCrash() {
+        val palette = resolveKeyboardPalette("pure_black", true)
+        val sizes = listOf(0f, 0.5f, 1f, 411f, 960f, 2048f)
+        var hostWidth by androidx.compose.runtime.mutableFloatStateOf(0f)
+        var hostHeight by androidx.compose.runtime.mutableFloatStateOf(0f)
+        var floating by androidx.compose.runtime.mutableStateOf(false)
+        var cardWidth by mutableIntStateOf(335)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            MaterialTheme {
+                CompositionLocalProvider(LocalKeyboardPalette provides palette) {
+                    Box(
+                        modifier = Modifier.width(hostWidth.dp).height(hostHeight.dp),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        FloatingKeyboardContainer(
+                            isFloatingMode = floating,
+                            scaleFactor = 1f,
+                            offsetX = 0,
+                            offsetY = 0,
+                            contentHeightDp = 290,
+                            backgroundColor = palette.background,
+                            onDrag = { _, _ -> },
+                            onDragEnd = {},
+                            fixedWidthDp = cardWidth,
+                            fixedOffsetX = 38,
+                            resolvedWidthDp = cardWidth,
+                            sidesFilled = false,
+                            onOneHandedSwitchSide = {},
+                            onOneHandedExpand = {},
+                            onOneHandedResize = {},
+                        ) {
+                            Box(Modifier.fillMaxSize()) { Text("CyIME") }
+                        }
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeByFrame()
+        for (mode in listOf(false, true)) for (card in listOf(335, 411, 2048)) for (w in sizes) for (h in listOf(0f, 1f, 290f)) {
+            floating = mode
+            cardWidth = card
+            hostWidth = w
+            hostHeight = h
+            rule.mainClock.advanceTimeBy(16)  // 动画中间帧
+            rule.mainClock.advanceTimeBy(1000)
+        }
+        rule.mainClock.autoAdvance = true
+        hostWidth = 411f
+        hostHeight = 290f
+        floating = false
+        cardWidth = 335
+        rule.waitForIdle()
+        rule.onNodeWithTag("fixed-keyboard-card").assertExists()
+    }
 }

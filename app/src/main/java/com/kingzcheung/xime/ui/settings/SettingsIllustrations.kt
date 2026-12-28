@@ -1,5 +1,6 @@
 package com.kingzcheung.xime.ui.settings
 
+import com.kingzcheung.xime.ui.keyboard.planKeyGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -185,20 +186,6 @@ internal fun SettingsKeyFace(
     }
 }
 
-/** 选择卡片里的迷你按键：[SettingsKeyFace] 的 44×50 一格。 */
-@Composable
-private fun MiniKey(main: String, top: String?, bottom: String?, highlight: Color? = null) =
-    SettingsKeyFace(main, top, bottom, Modifier.size(width = 44.dp, height = 50.dp), highlight = highlight)
-
-@Composable
-private fun GestureLine(gesture: String, symbol: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(gesture, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        Text("→", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        Text(symbol, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
 @Composable
 private fun CandidateStrip(withComments: Boolean, narrow: Boolean = false) {
     val onSurface = MaterialTheme.colorScheme.onSurface
@@ -233,46 +220,6 @@ internal fun CandidateCommentIllustration(mode: CandidateCommentMode) {
     }
 }
 
-/**
- * 候选栏取消按钮：打字时候选栏最左边的「<」，点它取消当前输入；关掉后候选从最左边开始。
- * 两端圆底按钮和真实候选栏一样（左取消、右展开），随开关实时变化。
- */
-@Composable
-internal fun CandidateCancelIllustration(show: Boolean) = LegendKeyboardColors { CandidateCancelContent(show) }
-
-@Composable
-private fun CandidateCancelContent(show: Boolean) {
-    val onSurface = MaterialTheme.colorScheme.onSurface
-    val primary = MaterialTheme.colorScheme.primary
-    val muted = onSurface.copy(alpha = 0.6f)
-    @Composable
-    fun EdgeButton(icon: ImageVector, highlight: Boolean) {
-        Box(Modifier.size(26.dp).clip(CircleShape)
-            .background(if (highlight) primary.copy(alpha = 0.3f) else onSurface.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = if (highlight) primary else muted, modifier = Modifier.size(20.dp))
-        }
-    }
-    Column(Modifier.fillMaxWidth().testTag("candidate-cancel-illustration").clip(RoundedCornerShape(6.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp)) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 4.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (show) EdgeButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, highlight = true)
-            Spacer(Modifier.width(if (show) 8.dp else 4.dp))
-            Text("你好", fontSize = 13.sp, color = primary, fontWeight = FontWeight.Medium, maxLines = 1)
-            Spacer(Modifier.width(12.dp))
-            Text("拟好", fontSize = 13.sp, color = onSurface, maxLines = 1)
-            Spacer(Modifier.width(12.dp))
-            Text("你", fontSize = 13.sp, color = onSurface, maxLines = 1)
-            Spacer(Modifier.weight(1f))
-            EdgeButton(Icons.Filled.KeyboardArrowUp, highlight = false)
-        }
-        Spacer(Modifier.height(4.dp))
-        // 开着时「↑」对着左箭头（按钮中心离边 4 + 13 = 17dp）。
-        Text(if (show) "↑ 点它取消当前输入" else "候选词从最左边开始", fontSize = 12.sp, maxLines = 1,
-            color = if (show) primary else muted, modifier = Modifier.padding(start = if (show) 13.dp else 4.dp))
-    }
-}
 
 /** 候选注释内容：拼音／编码、中英释义，或辅助码（#910）。 */
 @Composable
@@ -374,7 +321,7 @@ private fun SpacePunctuationContent(comma: Boolean, period: Boolean) {
 }
 
 /**
- * 开关下面的图例框（11-01 合并设置时加）：只看不点，随开关实时变化；和 [CandidateCancelIllustration] 同一底色。
+ * 开关下面的图例框（11-01 合并设置时加）：只看不点，随开关实时变化；和其他设置图例同一底色（LegendKeyboardColors）。
  * 放在没有图标的设置行下面，左右和文字对齐。最宽 [SETTINGS_LEGEND_MAX_WIDTH]：平板上是一张限宽卡片，不撑满整行（11-02）。
  */
 @Composable
@@ -467,47 +414,6 @@ private fun LegendChip(lead: String, words: String, highlight: Boolean = false) 
 @Composable
 private fun LegendNote(text: String) {
     Text(text, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1)
-}
-
-/**
- * 角标输入方式三选一：键上的两个角标各用什么手势输入，长按做什么。
- * 随「反转上下滑方向」和「上方／下方角标提示」变化（用户 11-08）：关掉的角标键上不画，对应那一行也不列；
- * 角标提示只管显示，手势照样能输入，这句写在卡片下面的说明里。长按输入卡不再列「→ 无」那一行。
- */
-@Composable
-internal fun CornerInputIllustration(
-    choice: com.kingzcheung.xime.ui.keyboard.CornerInputChoice,
-    reversed: Boolean,
-    upHint: Boolean = true,
-    downHint: Boolean = true,
-    /** 画哪个键、它的上下两个角标：自定义按键页里传这一套里真实的符号，和上面的键盘图对得上。 */
-    sample: Triple<String, String, String> = Triple("a", "@", "1"),
-) {
-    val (key, upperSymbol, lowerSymbol) = sample
-    val down = "↓下滑"
-    val up = "↑上滑"
-    val top = if (reversed) up else down
-    val bottom = if (reversed) down else up
-    MiniKey(key, upperSymbol.takeIf { upHint }, lowerSymbol.takeIf { downHint })
-    Spacer(Modifier.height(6.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.Start) {
-        when (choice) {
-            com.kingzcheung.xime.ui.keyboard.CornerInputChoice.SWIPE -> {
-                if (upHint) GestureLine(top, upperSymbol)
-                if (downHint) GestureLine(bottom, lowerSymbol)
-                GestureLine("长按", "无")
-            }
-            com.kingzcheung.xime.ui.keyboard.CornerInputChoice.SWIPE_BUBBLE -> {
-                if (upHint) GestureLine(top, upperSymbol)
-                if (downHint) GestureLine(bottom, lowerSymbol)
-                GestureLine("长按", "A á")
-            }
-            com.kingzcheung.xime.ui.keyboard.CornerInputChoice.LONG_PRESS -> {
-                if (upHint) GestureLine("长按", upperSymbol)
-                if (downHint) GestureLine(bottom, lowerSymbol)
-            }
-        }
-    }
 }
 
 /** 长按空格三选一：移动光标、连续空格、按住说话。 */

@@ -121,14 +121,17 @@ internal fun Modifier.keyGlow(
             release = scope.launch { held.animateTo(0f, tween(KEY_GLOW_RELEASE_MS)) }
         }
     }
+    val penWrites by rememberUpdatedState(LocalPenWritesOnKeyboard.current)
     val observed = this.pointerInput(glowEnabled, motionEnabled) {
         awaitEachGesture {
             // 只旁观 DOWN，因此同一帧内按下/松开也不会丢失动画；不干扰拂动和长按。
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.isConsumed || (penWrites && down.type.isPen())) return@awaitEachGesture
             pressLight()
             // Watch (never consume) until every pointer is up, then let the held colour fade.
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.id == down.id && it.isConsumed }) break
             } while (event.changes.any { it.pressed })
             releaseLight()
         }

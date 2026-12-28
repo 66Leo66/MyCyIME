@@ -76,6 +76,22 @@ t9:
   particle_eos_weight: 0
   particle_bigram_after_start: false
   particle_alternative_margin: 0
+  # 2026-12-15 P0「学了以后越打越差」(librime-t9/src/learned_evidence.h)：九键也按「词库概率 + 他选过的次数」算，和 26 键、
+  # 14 键同一套、同样三个数。learned_evidence_prior：整句里，词库的估计相当于他多少次上屏；learned_evidence_share：
+  # 整句打分时，在词组模型自己的估计上再加多少份学习带来的提升（按这个字词本身有多常用来量，不按某个少见读音）；
+  # learned_code_prior：整段输入正好是一个学过的词时，这串数字能拼出的所有句子和词合起来相当于几次选择，每选一次加 1。
+  # 开着时，下面 ngram_user_weight（λ）不再用，ngram_user_input_weight（κ）只当「整段输入的词要不要按选择学」的开关，
+  # 「只选过一次的词排在常用 20 倍的词后面」那条也不再用（选一次就只算一次）。
+  # learned_code_prior 取 10（三种布局同一个数）：选一次只相当于这串数字全部概率的十分之一，选过一两次的词压不过
+  # 明显更常用的词。原来取 3，选一次就是三分之一：预置用户词库（make_user_dict_seed.py --seed 20261009）回放里，
+  # 选过两次的「照」压过了「小」（9426），日常聊天 130 句有 27 处新装打对的首选被顶掉；取 10 以后剩 4 处，顶掉它们的
+  # 词都选过 8 次以上。取 30 时一处不剩，但 14 键在他自己的数据上掉 1.6 个点，所以不取。
+  # 他的真实学习记录回放（云端 d22d6713b + v10d）：公开聊天 650 句首选 新装 485、旧规则 483、现在 486；
+  # 他 10-30 之后自己上屏的 2500 条（用 10-30 的学习记录预测）按次数加权首选 新装 71.1%、旧规则 73.1%、现在 76.9%，
+  # 前 4 名加权分 79.1、81.7、83.6。learned_code_prior 3 / 10 / 30 / 100：77.6% / 76.9% / 76.8% / 73.9%。
+  learned_evidence_prior: 3000
+  learned_code_prior: 10
+  learned_evidence_share: 0.5
   # 用户学习层占比 λ：词分数 = ln((1-λ)·P底座 + λ·P用户)，P用户取用户词库的上屏占比（近期选过的更高）；底座模型不被改写，0 为不学习。
   ngram_user_weight: 0.05
   # 整段输入就是一个拼全了的词或单字时（944326 = 指导/知道/直到，43 = 个/各/嘅），按用户最近选过哪个分这些词的概率，占比 κ。
@@ -126,8 +142,8 @@ t9:
     datetime: dt
     timestamp: ts
     lunar: nl
-    # 候选插入位置（默认 2，即第二位）
-    idx: 2
+    # 候选插入位置（默认 3，即第三位，保前两个普通词）
+    idx: 3
 
 # 停顿后的错字补查用的索引（构建时生成，见 tasks-chinese.gradle.kts）；门槛见上面 t9/digit_edit_margin。
 cyime_edit_schema: cyime_digit_edit
@@ -193,6 +209,8 @@ engine:
     - lua_translator@*cyime_rare_chars
   filters:
     - cyime_candidate_policy
+    # 生僻字接在同读音最少见的规范字后面（12-14，lua/cyime_rare_order.lua）。
+    - lua_filter@*cyime_rare_order
     - t9_filter
     # 时间、日期、星期后面接当前时间和日期（设置 › 语言与方案 › 中文输出，默认关）。
     - cyime_datetime

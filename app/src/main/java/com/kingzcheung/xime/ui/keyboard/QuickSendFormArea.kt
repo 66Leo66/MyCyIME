@@ -47,6 +47,10 @@ fun QuickSendFormArea(
     // Clipboard items no longer carry a trigger code; phrases with codes live in 自定义短语.
     showCode: Boolean = false,
     onRetake: (() -> Unit)? = null,
+    hintText: String = "输入剪贴板内容",
+    saveText: String = "保存",
+    singleLineEditor: Boolean = false,
+    emptyErrorText: String? = ClipboardDraftSaveResult.EMPTY_TEXT.errorMessage,
 ) {
     val glass = LocalKeyboardInputPreferences.current.frostedGlass.enabled
     // Drafts overlay other content, so they need their own opaque theme surface and matching text.
@@ -86,7 +90,7 @@ fun QuickSendFormArea(
         val text = editor?.text?.toString().orEmpty()
         val code = if (showCode) QuickSendFormCodeEditTextHolder.editText?.text?.toString().orEmpty() else ""
         if (text.isBlank()) {
-            editor?.error = ClipboardDraftSaveResult.EMPTY_TEXT.errorMessage
+            editor?.error = emptyErrorText
             editor?.requestFocus()
         } else onClose(text, code)
     }
@@ -119,9 +123,17 @@ fun QuickSendFormArea(
                                     showSoftInputOnFocus = false
                                     onSelectionActionsChanged = { selectionActions = it }
                                     selectableEditor[0] = this
-                                    hint = if (onRetake == null) "输入剪贴板内容" else ""
+                                    hint = if (onRetake == null) hintText else ""
                                     textSize = 16f
-                                    isSingleLine = false
+                                    isSingleLine = singleLineEditor
+                                    if (singleLineEditor) {
+                                        filters = arrayOf(android.text.InputFilter { source, start, end, _, _, _ ->
+                                            val slice = source.subSequence(start, end)
+                                            if (slice.any { it == '\n' || it == '\r' }) {
+                                                slice.filterNot { it == '\n' || it == '\r' }
+                                            } else null
+                                        })
+                                    }
                                     minLines = 1
                                     isVerticalScrollBarEnabled = true
                                     gravity = Gravity.TOP or Gravity.START
@@ -216,7 +228,7 @@ fun QuickSendFormArea(
                             Spacer(Modifier.weight(1f))
                         }
                         TextButton(onClick = onCancel) { Text("取消", color = popupText) }
-                        TextButton(onClick = save) { Text("保存", color = accentColor) }
+                        TextButton(onClick = save) { Text(saveText, color = accentColor) }
                     }
                 }
             }

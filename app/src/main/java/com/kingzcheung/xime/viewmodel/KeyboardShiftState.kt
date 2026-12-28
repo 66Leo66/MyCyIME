@@ -53,6 +53,11 @@ internal class KeyboardShiftState {
         else if (_mode.value == ShiftMode.OFF) _mode.value = ShiftMode.SINGLE
     }
 
+    /** 放回大写锁定（收起再弹出，KeepStateOnHide）。手指还按着 Shift 时松手后回到锁定。 */
+    fun lockCaps() {
+        if (_mode.value == ShiftMode.HELD) beforeHold = ShiftMode.CAPS else _mode.value = ShiftMode.CAPS
+    }
+
     fun onCharacterTyped() {
         if (_mode.value == ShiftMode.HELD) usedWhileHeld = true
         else if (_mode.value == ShiftMode.SINGLE) reset()

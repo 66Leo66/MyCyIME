@@ -279,4 +279,26 @@ class FeedbackManagerTest {
             "handwriting_erase" to KeyFeedbackType.HANDWRITING_ERASE,
         ).forEach { (action, expected) -> org.junit.Assert.assertEquals(action, expected, KeyFeedbackType.fromKey(action)) }
     }
+
+    @Test fun `key up feedback honors its switch and bypasses silent system release shortcut`() {
+        val view = mock<View>()
+        val m = manager(HapticMode.Enabled)
+        // 默认关闭抬起振动时绝不触发。
+        m.hapticFeedback(view, keyUp = true)
+        verifyNoInteractions(view)
+        // 开启抬起振动后，非 JVM-vibrator 兜底路径仍可触发 KEYBOARD_RELEASE（实机 API 30+ 走原语/预设/短脉冲）。
+        FeedbackManager::class.java.getDeclaredField("hapticOnKeyUp").apply { isAccessible = true }.set(m, true)
+        m.hapticFeedback(view, keyUp = true)
+        verify(view).performHapticFeedback(eq(HapticFeedbackConstants.KEYBOARD_RELEASE), any())
+        // 源码门禁：keyUp 不走 prefersSystemHaptic 提前 return，避免 OEM 对 KEYBOARD_RELEASE 返回 true 却静音（#1151）。
+        val src = java.io.File("src/main/java/com/kingzcheung/xime/service/FeedbackManager.kt").readText()
+        org.junit.Assert.assertTrue(src.contains("if (!keyUp && prefersSystemHaptic("))
+    }
+
+    @Test fun `expanded pinyin rail does not double-vibrate on press and release`() {
+        // #1151：SizedExpandedLeftRail 的 T9CandidateItem 按下已调 onKeyPressDown，onRailPinyinSelect 不能再调 onHapticFeedback。
+        val kv = java.io.File("src/main/java/com/kingzcheung/xime/ui/keyboard/KeyboardView.kt").readText()
+        val railBlock = kv.substringAfter("onRailPinyinSelect = {").substringBefore("onDelete = {")
+        org.junit.Assert.assertFalse("onRailPinyinSelect/onCommitText 不应重复触发 onHapticFeedback", railBlock.contains("onHapticFeedback"))
+    }
 }

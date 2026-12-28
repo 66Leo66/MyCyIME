@@ -22,6 +22,8 @@ import java.util.zip.ZipOutputStream
  * - `_xime_backup/cells/<name>`                     导入、下载的分类词库（[isCellEntry]），不论是否勾选个人数据
  * - `_xime_backup/clipboard.json`                   剪贴板文字记录（[ClipboardExport] 的 JSON，见 [clipboardBackupItems]），
  *   恢复时合并进剪贴板，已有的不重复；旧版恢复不认识这个条目，会跳过
+ * - `_xime_backup/typing_stats.txt`                打字统计（只有数字，[TYPING_STATS_ENTRY]），总会带；恢复时合并进现在的统计，
+ *   同一份备份恢复几次不会重复加（[com.kingzcheung.xime.stats.TypingStats.restoreBackup]）；旧版恢复会跳过
  * - 包根的 rime 文件：`*.custom.yaml`、自定义布局方案、themes/ 背景图；
  *   勾选个人数据时另含 userdb（自造词与调频）、自定义短语与个人词库
  * - v1 的插件条目（plugin_configs/、plugins.xml、plugins/）仍可恢复，本地备份不再生成
@@ -61,7 +63,7 @@ object BackupManager {
         return root.toString()
     }
 
-    /** 描述本机部署/安装状态或指向未备份插件的键：导出不写，导入不覆盖（另含 `device_` 前缀的本机硬件判定）。 */
+    /** 描述本机部署/安装状态或指向未备份插件的键：导出不写，导入不覆盖（另含 `device_` 前缀的本机硬件判定和 [BOTTOM_CALIBRATION_KEYS]）。 */
     internal val DEVICE_STATE_KEYS = setOf(
         "deployment_done", "builtin_schemas_merged", "deployment_hash", "rime_assets_version",
         "setup_completed", "installed_market_ids", "stt_online_plugin_id",
@@ -116,18 +118,40 @@ object BackupManager {
     }.onFailure { Log.w(TAG, "clipboard backup skipped", it) }.getOrNull()
 
     /** 备份包里的剪贴板记录；没有（旧备份）或太大时为 null。 */
-    internal fun clipboardEntry(bytes: ByteArray): String? = ZipInputStream(bytes.inputStream()).use { input ->
-        generateSequence { input.nextEntry }.firstOrNull { incomingEntry(it.name) == CLIPBOARD_ENTRY } ?: return null
-        val out = java.io.ByteArrayOutputStream()
-        val chunk = ByteArray(64 * 1024)
-        while (true) {
-            val read = input.read(chunk)
-            if (read < 0) break
-            out.write(chunk, 0, read)
-            if (out.size() > com.kingzcheung.xime.clipboard.ClipboardImport.MAX_FILE_BYTES) return null
+    internal fun clipboardEntry(bytes: ByteArray): String? =
+        metaTextEntry(bytes, CLIPBOARD_ENTRY, com.kingzcheung.xime.clipboard.ClipboardImport.MAX_FILE_BYTES.toLong())
+
+    /**
+     * 打字统计在备份包里的条目（用户 12-13 转述：1.16.10 回退要卸载重装，统计全没了，备份里也没有）。
+     * 只有计数，没有打过的文字，所以不看「包含词库和学习记录」，总会带。不放进 `files/`：旧版恢复见到不认识的 `files/` 条目会整包报错，
+     * 放在元数据根下旧版会跳过。恢复不走文件覆盖：统计在输入法进程内存里，盖了文件也会被下一次写盘盖回去，改由 [importBackup] 合并。
+     */
+    internal const val TYPING_STATS_ENTRY = META_PREFIX + "typing_stats.txt"
+
+    /** 备份包里的打字统计文本；旧备份没有、或大得不像统计时为 null。 */
+    internal fun typingStatsEntry(bytes: ByteArray): String? = metaTextEntry(bytes, TYPING_STATS_ENTRY, MAX_TYPING_STATS_BYTES)
+
+    /** 打字统计文件正常几十 KB（按天明细最多 400 天），超过这个就不认。 */
+    private const val MAX_TYPING_STATS_BYTES = 4L * 1024 * 1024
+
+    /** 本机打字统计写成备份条目；没有统计或读不到时为 null（不影响其余备份）。 */
+    private fun typingStatsBackupText(context: Context): String? = runCatching {
+        com.kingzcheung.xime.stats.TypingStats.backupText(context)
+    }.onFailure { Log.w(TAG, "typing stats backup skipped", it) }.getOrNull()
+
+    private fun metaTextEntry(bytes: ByteArray, entryName: String, maxBytes: Long): String? =
+        ZipInputStream(bytes.inputStream()).use { input ->
+            generateSequence { input.nextEntry }.firstOrNull { incomingEntry(it.name) == entryName } ?: return null
+            val out = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(chunk)
+                if (read < 0) break
+                out.write(chunk, 0, read)
+                if (out.size() > maxBytes) return null
+            }
+            out.toString(Charsets.UTF_8.name())
         }
-        out.toString(Charsets.UTF_8.name())
-    }
 
     /** 分类词库目录（[CellDictionaryManager.store]）。 */
     internal const val CELLS_DIR = "cell-dictionaries"
@@ -158,6 +182,8 @@ object BackupManager {
         return relative.endsWith(".userdb.txt") ||
             (relative.startsWith("custom_phrase") && relative.endsWith(".txt")) ||
             relative == "cyime_pins.txt" || relative == EnglishWordMemory.FILE_NAME || relative == EnglishWordMemory.DEMOTED_FILE_NAME ||
+            // 删掉的现算整句（同一串编码不再首选，SentenceBlockList）
+            relative == SentenceBlockList.FILE_NAME ||
             // 设置页「删掉的候选」：旧版本长按删掉、现在还屏蔽着的候选（九键、26 键各一份）
             relative == "t9-suppressed-v1.txt" || relative == "cyime-hidden-candidates.txt" ||
             // 补充词库生成的 user_cyime_cells_* 由补充词库设置重建，不算个人词库
@@ -187,16 +213,48 @@ object BackupManager {
         return result.sortedBy { it.first }
     }
 
+    /**
+     * 底部位置、留白、调低和键盘量到的底部诊断是按这台机器的导航方式和屏幕定的：
+     * 带到别的机器上就是错的（12-13 群友：手机导出的设置导进 OPPO 平板，没调过却带着手机的「留白 11 dp」，
+     * 横屏键盘底下时有时无一条白线）。导出不写，导入不覆盖，换机器后按新机器自动判断。
+     * 横竖屏分开记的值带 `@portrait`/`@landscape` 后缀，一起算。
+     */
+    private val BOTTOM_CALIBRATION_KEYS = setOf(
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_PADDING_DP,
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_LOWERING_DP,
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_EDGE_LOWERING_DP,
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_LOWERING_LIMIT_DP,
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_DIAGNOSTIC,
+        SettingsPreferences.KEY_KEYBOARD_BOTTOM_POSITION,
+        SettingsPreferences.KEY_EDGE_TO_EDGE_KEYBOARD,
+    )
+
+    internal fun isBottomCalibrationKey(key: String): Boolean =
+        key.substringBefore('@') in BOTTOM_CALIBRATION_KEYS
+
     internal fun stripDeviceState(json: String): String {
         val root = org.json.JSONObject(json)
         root.keys().asSequence().toList()
-            .filter { it in DEVICE_STATE_KEYS || it.startsWith("device_") }
+            .filter { it in DEVICE_STATE_KEYS || it.startsWith("device_") || isBottomCalibrationKey(it) }
             .forEach { root.remove(it) }
         return root.toString()
     }
 
-    /** 写本地备份包到 [output]，返回写入的文件数（不含设置 JSON）。[clipboard]：剪贴板记录 JSON，null 不写。 */
-    fun writeLocalBackup(context: Context, output: OutputStream, includePersonal: Boolean, clipboard: String? = null): Int {
+    /** 关闭「包含词库和学习记录」导出时，一并剔除存在主设置里的外语/直上屏选词学习键。 */
+    internal fun stripPersonalLearningPrefs(json: String): String {
+        val root = org.json.JSONObject(json)
+        root.keys().asSequence().toList()
+            .filter(com.kingzcheung.xime.association.DirectWordLearning::isLearningPrefKey)
+            .forEach { root.remove(it) }
+        return root.toString()
+    }
+
+    /**
+     * 写本地备份包到 [output]，返回写入的文件数（不含设置 JSON）。[clipboard]：剪贴板记录 JSON，null 不写；
+     * [typingStats]：打字统计文本（[TYPING_STATS_ENTRY]），null 不写。
+     */
+    fun writeLocalBackup(context: Context, output: OutputStream, includePersonal: Boolean, clipboard: String? = null,
+        typingStats: String? = null): Int {
         val settingsPrefs = context.getSharedPreferences(PREFS_NAME_SETTINGS, Context.MODE_PRIVATE)
         if (!KeySettingsBackup.canonical(prefsToJson(settingsPrefs))) {
             runCatching {
@@ -204,7 +262,8 @@ object BackupManager {
                 LetterSwipeBindings.load(context, false)
             }
         }
-        val settings = stripDeviceState(prefsToJson(settingsPrefs))
+        val strippedSettings = stripDeviceState(prefsToJson(settingsPrefs))
+        val settings = if (includePersonal) strippedSettings else stripPersonalLearningPrefs(strippedSettings)
         val keySnapshot = KeySettingsBackup.canSnapshotInArchive(settings)
         val files = localBackupFiles(context.filesDir, includePersonal)
         ZipOutputStream(output).use { zos ->
@@ -231,6 +290,7 @@ object BackupManager {
                     put(META_PREFIX + "prefs/$name.json", keepKeys(prefsToJson(prefs), keys).toByteArray(Charsets.UTF_8))
             }
             clipboard?.let { put(CLIPBOARD_ENTRY, it.toByteArray(Charsets.UTF_8)) }
+            typingStats?.let { put(TYPING_STATS_ENTRY, it.toByteArray(Charsets.UTF_8)) }
             files.forEach { (name, file) ->
                 zos.putNextEntry(ZipEntry(name))
                 file.inputStream().use { it.copyTo(zos) }
@@ -244,14 +304,16 @@ object BackupManager {
     /** 导出到用户选择的文档 Uri。 */
     fun exportTo(context: Context, uri: Uri, includePersonal: Boolean, includeClipboardHistory: Boolean = false): Result<Int> = runCatching {
         val clipboard = clipboardBackupJson(context, includeClipboardHistory)
+        val typingStats = typingStatsBackupText(context)
         val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("无法写入所选位置")
-        output.use { writeLocalBackup(context, it, includePersonal, clipboard) }
+        output.use { writeLocalBackup(context, it, includePersonal, clipboard, typingStats) }
     }.onFailure { Log.e(TAG, "exportTo failed", it) }
 
     /** 备份包字节，内容和「导出备份」一样（WebDAV 上传用）。 */
     fun archiveBytes(context: Context, includePersonal: Boolean, includeClipboardHistory: Boolean): ByteArray {
         val clipboard = clipboardBackupJson(context, includeClipboardHistory)
-        return java.io.ByteArrayOutputStream().also { writeLocalBackup(context, it, includePersonal, clipboard) }.toByteArray()
+        val typingStats = typingStatsBackupText(context)
+        return java.io.ByteArrayOutputStream().also { writeLocalBackup(context, it, includePersonal, clipboard, typingStats) }.toByteArray()
     }
 
     /** 从别处（WebDAV）下载的备份包：太大或不是 CyIME 备份时拒绝，和 [readBackup] 同一条规矩。 */
@@ -284,7 +346,39 @@ object BackupManager {
         detectJsonBackupKind(bytes) == KeySettingsBackup.FORMAT
 
     internal fun isPortableBackupJson(bytes: ByteArray): Boolean =
-        detectJsonBackupKind(bytes) == "cyime-portable"
+        detectJsonBackupKind(bytes) == PORTABLE_JSON_KIND
+
+    /** 「跨端备份（JSON）」的类型名（[detectJsonBackupKind]）。 */
+    internal const val PORTABLE_JSON_KIND = "cyime-portable"
+
+    /**
+     * 用户在「从备份恢复」里选的文件是不是那两种 JSON 备份（[KeySettingsBackup.FORMAT] / [PORTABLE_JSON_KIND]）；手机 ZIP 备份或认不出时 null。
+     * 12-13 P0 排查：1.16.11 只读一次 read()、只认 64 KB 以内的 JSON，大一点的按键备份、跨端备份不会自动分流，
+     * read() 一次读不满时小文件也认不出。这里循环读满：开头是 ZIP（PK）立刻停；不是 `{` 开头的也立刻停；
+     * 是 JSON 就读到 [PortableBackup.MAX_BYTES] 为止（各自的读取再按各自上限校验）。
+     */
+    internal fun probeJsonBackupKind(input: java.io.InputStream): String? {
+        val head = readUpTo(input, 4)
+        if (head.size >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) return null
+        val first = head.firstOrNull { it != ' '.code.toByte() && it != '\n'.code.toByte() && it != '\r'.code.toByte() &&
+            it != '\t'.code.toByte() && it != 0xEF.toByte() && it != 0xBB.toByte() && it != 0xBF.toByte() }
+        if (first != null && first != '{'.code.toByte()) return null
+        val all = head + readUpTo(input, PortableBackup.MAX_BYTES - head.size + 1)
+        if (all.size > PortableBackup.MAX_BYTES) return null
+        return detectJsonBackupKind(all)
+    }
+
+    /** 读到 [limit] 字节或读完为止；read() 一次不保证读满，要循环。 */
+    internal fun readUpTo(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(64 * 1024)
+        while (out.size() < limit) {
+            val read = input.read(chunk, 0, minOf(chunk.size, limit - out.size()))
+            if (read < 0) break
+            out.write(chunk, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     private fun detectJsonBackupKind(bytes: ByteArray): String? {
         if (bytes.isEmpty() || bytes.size > PortableBackup.MAX_BYTES) return null
@@ -296,7 +390,7 @@ object BackupManager {
             val root = org.json.JSONObject(bytes.toString(Charsets.UTF_8))
             when {
                 root.optString("format") == KeySettingsBackup.FORMAT -> KeySettingsBackup.FORMAT
-                root.has("schema") && root.has("phrases") -> "cyime-portable"
+                root.has("schema") && root.has("phrases") -> PORTABLE_JSON_KIND
                 else -> null
             }
         }.getOrNull()
@@ -305,7 +399,7 @@ object BackupManager {
     internal fun unrecognizedBackupMessage(bytes: ByteArray, downloaded: Boolean = false): String = when (detectJsonBackupKind(bytes)) {
         KeySettingsBackup.FORMAT ->
             "所选文件是「自定义按键备份」（.cyime-keys.json），请使用下方「自定义按键备份 → 导入按键」恢复"
-        "cyime-portable" ->
+        PORTABLE_JSON_KIND ->
             "所选文件是「跨端备份（JSON）」，请使用下方「跨端备份（JSON） → 导入 JSON」恢复"
         else -> if (downloaded) "此文件不是有效的 CyIME 备份" else "所选文件不是 CyIME 备份"
     }
@@ -316,29 +410,61 @@ object BackupManager {
         }
     }.getOrDefault(false)
 
-    /** 恢复后重新部署 Rime 并刷新自定义布局缓存，使设置立即生效。 */
+    /**
+     * 恢复后重新部署 Rime 并刷新自定义布局缓存，使设置立即生效。
+     * 12-13 P0 排查：以前文件写进去以后布局或方案加载失败，只报「已写入，但…失败」，坏设置留在机器上，键盘可能就此起不来。
+     * 现在写进去之前的文件和设置留一份（[BackupRestoreTransaction.Receipt]），加载或部署失败就整份退回去再部署一次，
+     * 报「恢复失败，已退回恢复前的设置」。全部成功才算恢复完成。
+     */
     suspend fun importBackup(context: Context, bytes: ByteArray): Result<Unit> {
-        restoreArchive(context, bytes).onFailure { return Result.failure(it) }
-        // 剪贴板记录合并进来，已有的不重复；这一步失败不算恢复失败。
+        val receipt = restoreArchiveKeepingUndo(context, bytes).getOrElse { return Result.failure(it) }
+        val reloadFailure = runCatching { reloadAfterRestore(context) }.exceptionOrNull()
+        val deployed = reloadFailure == null &&
+            runCatching { com.kingzcheung.xime.rime.RimeConfigHelper.redeploy(context) }.getOrDefault(false)
+        if (reloadFailure == null && deployed) {
+            receipt.discard()
+            mergeClipboardAfterRestore(context, bytes)
+            return Result.success(Unit)
+        }
+        val why = reloadFailure?.let { "布局或按键配置加载失败：${it.message ?: it.javaClass.simpleName}" } ?: "输入方案重新部署失败"
+        Log.w(TAG, "restore rolled back: $why", reloadFailure)
+        val undone = com.kingzcheung.xime.rime.RimeEngine.getInstance().restoreUserData { receipt.rollback() }
+        val rollbackReloadOk = runCatching { reloadAfterRestore(context) }
+            .onFailure { Log.w(TAG, "reload after rollback failed", it) }
+            .isSuccess
+        val rollbackDeployed = rollbackReloadOk &&
+            runCatching { com.kingzcheung.xime.rime.RimeConfigHelper.redeploy(context) }
+                .onFailure { Log.w(TAG, "redeploy after rollback failed", it) }
+                .getOrDefault(false)
+        return Result.failure(Exception(rollbackFailureMessage(why, undone, rollbackDeployed)))
+    }
+
+    internal fun rollbackFailureMessage(why: String, undone: Result<Unit>, rollbackDeployed: Boolean): String = when {
+        undone.isFailure -> "恢复失败（$why），退回恢复前的设置也没成功：${undone.exceptionOrNull()?.message ?: "未知错误"}"
+        rollbackDeployed -> "恢复失败（$why），已退回恢复前的设置，键盘照旧可用"
+        else -> "恢复失败（$why），已退回恢复前的设置，但输入方案重新部署未完成，请重启输入法或手动重新部署"
+    }
+
+    private fun reloadAfterRestore(context: Context) {
+        com.kingzcheung.xime.association.DirectWordLearning.clearCache()
+        CustomKeyboardLayouts.load(context)
+        // 自定义双拼只备份键位表，方案文件按它重新生成。
+        DoublePinyinSchemes.install(context, SchemaManager.getRimeDir(context))
+        KeysConfigHelper.loadConfig(context)
+    }
+
+    /** 剪贴板记录、打字统计合并进来，已有的不重复；这一步失败不算恢复失败。只在恢复成功后做（合并的记录退不回去）。 */
+    private suspend fun mergeClipboardAfterRestore(context: Context, bytes: ByteArray) {
         runCatching {
             clipboardEntry(bytes)?.let { json ->
                 com.kingzcheung.xime.clipboard.ClipboardManager.getInstance(context)
                     .importItems(com.kingzcheung.xime.clipboard.ClipboardImport.parse(json))
             }
         }.onFailure { Log.w(TAG, "restore clipboard failed", it) }
-        val reloadFailure = runCatching {
-            CustomKeyboardLayouts.load(context)
-            // 自定义双拼只备份键位表，方案文件按它重新生成。
-            DoublePinyinSchemes.install(context, SchemaManager.getRimeDir(context))
-            KeysConfigHelper.loadConfig(context)
-        }.exceptionOrNull()
-        if (reloadFailure != null) {
-            Log.w(TAG, "reload layouts or key config after restore failed", reloadFailure)
-            return Result.failure(Exception("备份文件已写入，但布局或按键配置加载失败：${reloadFailure.message ?: reloadFailure.javaClass.simpleName}"))
-        }
-        val deployed = runCatching { com.kingzcheung.xime.rime.RimeConfigHelper.redeploy(context) }.getOrDefault(false)
-        return if (deployed) Result.success(Unit)
-        else Result.failure(Exception("设置已恢复，但输入方案重新部署失败，请在方案设置中重新部署"))
+        // 打字统计合并进现在的（不覆盖，重装后新打的不丢）；这一步失败也不算恢复失败。
+        runCatching {
+            typingStatsEntry(bytes)?.let { com.kingzcheung.xime.stats.TypingStats.restoreBackup(context, it) }
+        }.onFailure { Log.w(TAG, "restore typing stats failed", it) }
     }
 
     internal fun preferenceStore(context: Context): BackupPreferenceStore = object : BackupPreferenceStore {
@@ -355,12 +481,26 @@ object BackupManager {
                 else -> json
             }
             val removeKeys = if (replaceKeyPrefs && name == PREFS_NAME_SETTINGS && !replace) {
-                prefs.all.keys.filter(KeySettingsBackup::owns).toSet()
+                KeySettingsBackup.replacedKeys(prefs.all.keys, parsePrefs(data).keys)
             } else {
                 emptySet()
             }
             restorePrefsJson(prefs, data, replace, removeKeys)
+            if (name == PREFS_NAME_SETTINGS) {
+                com.kingzcheung.xime.association.DirectWordLearning.clearCache()
+            }
         }
+    }
+
+    /** 和 [restoreArchive] 一样写进去，但留着写之前的文件和设置，调用方确认能用了再 [BackupRestoreTransaction.Receipt.discard]。 */
+    internal fun restoreArchiveKeepingUndo(context: Context, bytes: ByteArray): Result<BackupRestoreTransaction.Receipt> {
+        val filesDir = context.filesDir
+        val store = preferenceStore(context)
+        var receipt: BackupRestoreTransaction.Receipt? = null
+        return com.kingzcheung.xime.rime.RimeEngine.getInstance().restoreUserData {
+            BackupRestoreTransaction.begin(filesDir, store, bytes).map { receipt = it }
+        }.map { receipt ?: error("恢复没有留下回退记录") }
+            .onFailure { e -> Log.e(TAG, "restoreArchiveKeepingUndo failed", e) }
     }
 
     /** 校验 zip 条目路径并解压覆盖（rime 文件 + META 元数据路由），Android 入口。 */

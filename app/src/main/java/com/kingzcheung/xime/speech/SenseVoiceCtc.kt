@@ -105,6 +105,43 @@ internal class SenseVoiceCtc(modelDir: File, threads: Int = 2) : Closeable {
         return out.toIntArray()
     }
 
+    /**
+     * 整段文字 → token（[EvidenceFusion] 给两种写法打声音分用）：汉字、标点、数字逐字找「字」或「▁字」；
+     * 连着的英文字母按词表最长匹配切成小写子词，词首一块带 ▁；空格跳过。有任何一处找不到返回 null。
+     */
+    fun encodeText(text: String): IntArray? {
+        val out = ArrayList<Int>(text.length)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isWhitespace()) { i++; continue }
+            if (c in 'a'..'z' || c in 'A'..'Z') {
+                var j = i
+                while (j < text.length && (text[j] in 'a'..'z' || text[j] in 'A'..'Z' || text[j] == '\'')) j++
+                out.addAll(encodeWord(text.substring(i, j).lowercase()) ?: return null)
+                i = j; continue
+            }
+            out.add(tokenIds[c.toString()] ?: tokenIds["▁$c"] ?: return null)
+            i++
+        }
+        return out.toIntArray()
+    }
+
+    private fun encodeWord(word: String): List<Int>? {
+        val out = ArrayList<Int>(4)
+        var i = 0
+        while (i < word.length) {
+            var hit: Int? = null; var len = 0
+            for (l in minOf(12, word.length - i) downTo 1) {
+                val piece = word.substring(i, i + l)
+                hit = if (i == 0) tokenIds["▁$piece"] ?: tokenIds[piece] else tokenIds[piece] ?: tokenIds["▁$piece"]
+                if (hit != null) { len = l; break }
+            }
+            out.add(hit ?: return null); i += len
+        }
+        return out
+    }
+
     /** token 序列 → 文字，同 sherpa-onnx：直接拼接，▁ 换成空格，去掉首尾空白。 */
     fun text(ids: IntArray): String = buildString { for (i in ids) append(tokens[i]) }.replace('▁', ' ').trim()
 

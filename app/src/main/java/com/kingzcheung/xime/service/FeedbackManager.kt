@@ -440,7 +440,9 @@ class FeedbackManager(private val context: Context) {
         }
 
         val light = keyUp || hfc == HapticFeedbackConstants.TEXT_HANDLE_MOVE
-        if (prefersSystemHaptic(bypassSystemKeyHaptic, custom, duration, amplitude, primitivesSupported, systemEnabled)) {
+        // 部分机型（如红魔 / 努比亚、部分澎湃 / ColorOS 机型，#1151）对系统 KEYBOARD_RELEASE 返回 true 却不触发马达，
+        // 导致「按键抬起振动」开启无效；抬起反馈改由下方原语 TICK / 预设 TICK / 短脉冲直接驱动，无马达时再兜底系统触感。
+        if (!keyUp && prefersSystemHaptic(bypassSystemKeyHaptic, custom, duration, amplitude, primitivesSupported, systemEnabled)) {
             if (view.performHapticFeedback(hfc, systemHapticFlags())) return
             // 系统没接（返回 false：厂商没映射这种触感、视图已脱离窗口等）时往下自己震，不让这一下没反馈。
         }

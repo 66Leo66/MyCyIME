@@ -66,6 +66,33 @@ class CustomKeyboardLayoutTest {
         assertTrue(rules.contains("derive/^([jqxy])u/\$1v/"))
         assertEquals(layout.name, (entry(entry(node, "schema") as YamlMap, "name") as YamlScalar).content)
     }
+    @Test fun mergedLayoutEnglishWordsUseTheLayoutsOwnSpelling() {
+        // #1005：io、jk 合并时 ok 点按打出来是 ij，英文词表要按本布局的合并键认（雾凇英文只认原字母）。
+        val layout = CustomKeyboardLayout.fresh().merge("q").merge("i").merge("j")
+        val base = File("build/generated/chinese-assets/rime_ice/rime_ice.schema.yaml").readText()
+        val prism = requireNotNull(layout.englishSchemaId)
+        val node = Yaml.default.parseToYamlNode(layout.schema(base)) as YamlMap
+        val english = node.get<YamlMap>("melt_eng")!!
+        assertEquals(prism, english.get<YamlScalar>("prism")!!.content)
+        assertEquals("melt_eng", english.get<YamlScalar>("dictionary")!!.content)
+        // 同 14 键英文：只给拼全了的词，不补全（geren 不出 greenland）。
+        assertEquals("false", english.get<YamlScalar>("enable_completion")!!.content)
+        val dependencies = node.get<YamlMap>("schema")!!.get<YamlList>("dependencies")!!.items.map { (it as YamlScalar).content }
+        assertTrue(prism in dependencies && "melt_eng" in dependencies)
+        assertEquals(1, dependencies.count { it == prism })
+        val table = Yaml.default.parseToYamlNode(requireNotNull(layout.englishSchema())) as YamlMap
+        assertEquals(prism, table.get<YamlMap>("schema")!!.get<YamlScalar>("schema_id")!!.content)
+        assertEquals("melt_eng", table.get<YamlMap>("translator")!!.get<YamlScalar>("dictionary")!!.content)
+        val append = table.get<YamlMap>("speller")!!.get<YamlMap>("algebra")!!.get<YamlList>("__append")!!.items
+            .map { (it as YamlScalar).content }
+        assertEquals(listOf("derive/[w]/q/", "derive/[o]/i/", "derive/[k]/j/"), append)
+        // 只给部署编表用，不进方案列表。
+        assertTrue(CyimeInputDefaults.isDependency(prism))
+        // 没有合并键的布局照旧用雾凇英文表。
+        val plain = CustomKeyboardLayout.fresh()
+        assertNull(plain.englishSchemaId)
+        assertFalse(plain.schema(base).contains(CustomKeyboardLayout.ENGLISH_PREFIX))
+    }
     @Test fun upgradedWeKeyKeepsOrdinaryTapsAndSeparatesExactWFromE() {
         val base = File("build/generated/chinese-assets/rime_ice/rime_ice.schema.yaml").readText()
         val layout = CustomKeyboardLayout.fresh().merge("w")

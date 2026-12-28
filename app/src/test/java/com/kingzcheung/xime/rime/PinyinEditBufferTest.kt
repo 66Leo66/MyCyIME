@@ -241,4 +241,40 @@ class PinyinEditBufferTest {
         fun k14(a: Char, b: Char) = groupRepresentative(a, merged14Groups) == groupRepresentative(b, merged14Groups)
         assertEquals("zhe'dui ma", markPreeditSeparators("zhe'dui'ma", "ZHE'DUIMA".lowercase(), ::k14))
     }
+
+    /** 14 键与九键在改字后读音字母变化、或宿主带不间断空格时，输入框内光标映射仍与编辑缓冲逐位对齐。 */
+    @Test fun merged14AndT9InlineCaretMapsAcrossMergedLetterChangesAndNbsp() {
+        val k14Session = PinyinEditSession(
+            inputSessionId = 1L,
+            schemaId = "pinyin_14jian",
+            expectedInput = "zhe",
+            protectedInput = "",
+            protectedText = "",
+            text = "xgr",
+            caret = 2,
+            isT9 = false,
+        )
+        assertEquals(2, k14Session.inlineOffset("zhe"))
+        assertEquals(2, k14Session.editOffset("zhe", 2))
+
+        val nbspSession = PinyinEditSession(
+            inputSessionId = 1L,
+            schemaId = "rime_ice",
+            expectedInput = "nihaoshijian",
+            protectedInput = "nihao",
+            protectedText = "你好",
+            text = "shijian",
+            caret = 3,
+            isT9 = false,
+        )
+        assertEquals(5, nbspSession.inlineOffset("你好shi\u00A0jian"))
+        assertEquals(3, nbspSession.editOffset("你好shi\u00A0jian", 5))
+    }
+
+    /** 合并键局部改词确认态 C++ 返回纯拼音时，不再把已确认汉字重复拼到前面。 */
+    @Test fun resolveMergedPreeditPrefixDropsStaleHanziWhenPreeditIsPurePinyin() {
+        assertEquals(2 to "明天", resolveMergedPreeditPrefix("明天qu", 2, "明天"))
+        assertEquals(0 to "", resolveMergedPreeditPrefix("ming tian qu", 4, "明天去"))
+        assertEquals(0 to "", resolveMergedPreeditPrefix("ming tian", 0, ""))
+    }
 }

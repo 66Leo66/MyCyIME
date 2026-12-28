@@ -209,7 +209,7 @@ internal class SpeechSegmenter(
         // Replay 2026-11-30 (real recordings joined with 0.25–1.5 s pauses, SenseVoice per region,
         // against reading each recording whole): 4.7% → 3.4% characters wrong.
         val carried = if (carryPauseTail && reason == SpeechBoundary.PAUSE)
-            (quietFrames - PAUSE_TAIL_FRAMES).coerceIn(0, audio.size - 1) else 0
+            (quietFrames - PAUSE_TAIL_FRAMES).coerceIn(0, maxOf(0, audio.size - 1)) else 0
         val kept = audio.subList(0, audio.size - carried)
         val all = FloatArray(kept.sumOf { it.size })
         var offset = 0

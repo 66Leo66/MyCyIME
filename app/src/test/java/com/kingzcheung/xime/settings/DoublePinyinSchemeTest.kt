@@ -194,6 +194,26 @@ class DoublePinyinSchemeTest {
         }
     }
 
+    /**
+     * uU 拆字索引（#593）：部件读音 ri'zhong'ju 这样一整串，引擎按 cyime_algebra_by_part 把规则用在每个音节上再拼起来，
+     * 所以规则就是本方案自己的，每个音节换成两键编码（同在本方案里打这几个字）。规则不能写成作用在整串上的：
+     * 5.9 万个整串逐条试，电脑上每个方案也要约 4 秒（12-14）。拼接本身见 jni/cyime_rime/test/algebra_by_part_test.cc。
+     */
+    @Test fun radicalSchemaSpellsEachComponentWithTheSchemeKeys() {
+        for (scheme in DoublePinyinScheme.ALL_BUILTINS + custom) {
+            val id = DoublePinyinScheme.radicalId(scheme.id)
+            assertEquals("cyime_radical_" + scheme.id, id)
+            val text = scheme.radicalSchema()
+            assertTrue(text.startsWith(DoublePinyinScheme.GENERATED_MARK + id + "\n"))
+            assertTrue(text.contains("  dictionary: radical_pinyin\n  prism: $id\n  enable_user_dict: false\n"))
+            assertEquals(scheme.usesSemicolon, text.contains("  alphabet: \"zyxwvutsrqponmlkjihgfedcba;\"\n"))
+            assertTrue(text.contains("\n  cyime_algebra_by_part: \"'\"\n  algebra:\n"))
+            val rules = text.substringAfter("  algebra:\n").lines().takeWhile { it.startsWith("    - ") }
+                .map { it.removePrefix("    - \"").removeSuffix("\"").replace("\\\"", "\"").replace("\\\\", "\\") }
+            assertEquals(scheme.algebra(), rules)
+        }
+    }
+
     /** 生成的双拼方案把依赖和索引名换成自己的那一份；自建布局（合并键）上不开停顿纠错。 */
     @Test fun pauseCorrectionFollowsTheSchemeAndStaysOffMergedKeys() {
         val base = """

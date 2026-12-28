@@ -20,6 +20,13 @@ internal class StreamingVoiceText {
         ownedCursor = null
     }
 
+    /** 写入的框换了：已显示的字留在原来的框，之后只把新识别出的增量写进新框。 */
+    fun detach() {
+        frozenPrefix = previousResult
+        visibleTail = ""
+        ownedCursor = null
+    }
+
     fun update(ic: InputConnection, text: String) {
         val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
         val cursor = extracted?.takeIf { it.startOffset >= 0 && it.selectionEnd >= 0 }

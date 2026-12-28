@@ -135,13 +135,13 @@ class HardwareCandidatePresentationTest {
                 """.trimIndent(),
                 Charsets.UTF_8,
             )
-            assertTrue(com.kingzcheung.xime.rime.RimeConfigHelper.repairWubi86SortOrder(tmp))
+            assertTrue(com.kingzcheung.xime.rime.RimeConfigHelper.repairWubi86SortOrder(tmp, java.io.File(tmp, "build")))
             val repaired = dict.readText(Charsets.UTF_8)
             assertTrue(repaired.contains("sort: original"))
             assertTrue(repaired.contains("version: \"4.4\""))
             assertFalse(staleBin.exists())
             // 幂等：修过一次不再重复改动
-            assertFalse(com.kingzcheung.xime.rime.RimeConfigHelper.repairWubi86SortOrder(tmp))
+            assertFalse(com.kingzcheung.xime.rime.RimeConfigHelper.repairWubi86SortOrder(tmp, java.io.File(tmp, "build")))
         } finally {
             tmp.deleteRecursively()
         }

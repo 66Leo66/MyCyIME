@@ -123,7 +123,7 @@ object CellDictionaryManager {
         val enabled = SchemaManager.getEnabledSchemas(context).toSet()
         val engine = RimeEngine.getInstance()
         return bindings.filter { it.schemaId in enabled }.all {
-            val table = File(SchemaManager.getRimeDir(context), "build/${it.pack}.table.bin")
+            val table = File(com.kingzcheung.xime.rime.RimePaths.candidateBuild(context), "${it.pack}.table.bin")
             val source = File(SchemaManager.getRimeDir(context), "${it.pack}.dict.yaml")
             it.pack in engine.getSchemaPacks(it.schemaId) && table.isFile && table.length() > 64 &&
                 table.lastModified() >= source.lastModified() &&

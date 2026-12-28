@@ -36,3 +36,10 @@ internal fun compositionCommitPrefix(asTyped: Boolean, engineInput: String, pree
     asTyped -> rawCompositionCommitText(engineInput, preedit, t9, merged14)
     else -> partial + firstCandidate()
 }
+
+/**
+ * 剪贴板/表情搜索框组合态按回车时提交的词：优先取第一候选词（避免双拼、五笔、仓颉等方案把原始编码误拆成错误首字母），
+ * 候选为空时回退拼音首字母。
+ */
+internal fun clipboardSearchEnterCommit(topCandidate: String?, fallbackInitials: String): String =
+    topCandidate?.takeIf { it.isNotEmpty() } ?: fallbackInitials

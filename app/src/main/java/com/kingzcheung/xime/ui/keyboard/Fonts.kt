@@ -87,6 +87,7 @@ object AppFonts {
         assetManager = context.assets
         filesDir = context.filesDir
         rimeDir = File(filesDir, "rime")
+        ExtHanGlyphs.initialize(assetManager)
     }
 
     /**

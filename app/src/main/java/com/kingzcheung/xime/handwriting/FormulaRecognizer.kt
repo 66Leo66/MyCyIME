@@ -45,6 +45,14 @@ object FormulaRecognizer {
     fun recognize(context: Context, strokes: List<List<Pair<Float, Float>>>): List<Pair<String, Float>> =
         model.recognize(context, strokes, BEAM)
 
+    /** 复用公式序列模型按自定义词表过滤解码（如未单独装英文整词包时，仅允许英文字母与常用标点）。 */
+    internal fun recognizeWithAllow(
+        context: Context,
+        strokes: List<List<Pair<Float, Float>>>,
+        beam: Int,
+        allowed: (String) -> Boolean,
+    ): List<Pair<String, Float>> = model.recognize(context, strokes, beam, allowed)
+
     /**
      * 只跑编码器，把一个字（或一段笔迹）变成 256 维单位向量：各段输出取平均再归一化。
      * 边用边学的模板比对用它（见 [HandwritingTemplates]）；离线测过假名 1-shot 首选约 78%。

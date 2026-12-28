@@ -29,25 +29,70 @@ fun DrawScope.renderStrokes(
     draw(currentStroke)
 }
 
-/** 压感宽度：轻触细、重压粗，与三星键盘的 S Pen 笔迹一致。 */
-internal fun sPenWidthFactor(pressure: Float): Float = .45f + .85f * pressure.coerceIn(0f, 1f)
+/** 压感宽度：轻触细、重压粗，兼顾轻笔清晰度与三星笔记压感过渡。 */
+internal fun sPenWidthFactor(pressure: Float): Float = .62f + .72f * pressure.coerceIn(0f, 1f)
 
-/** S Pen 笔迹：实心不透明，按压感逐段变粗细，不加渐变、外沿或内高光。 */
+/** S Pen 笔迹：平滑二次贝塞尔曲线 + 压感滤波逐段变宽；壁纸/透明底加柔和描边护底，避免暗底发灰。 */
 private fun DrawScope.drawSPenStroke(points: List<StrokePoint>, color: Color, transparentPaper: Boolean) {
     if (points.isEmpty()) return
-    val base = 2.8.dp.toPx()
+    val base = 3.4.dp.toPx()
     val solid = color.copy(alpha = 1f)
     if (points.size == 1) {
-        drawCircle(solid, radius = base * sPenWidthFactor(points[0].pressure) / 2, center = Offset(points[0].x, points[0].y))
+        val r = base * sPenWidthFactor(points[0].pressure) / 2f
+        if (transparentPaper) {
+            val sep = if (solid.luminance() > .35f) Color.Black else Color.White
+            drawCircle(sep.copy(alpha = .45f), radius = r + 0.6.dp.toPx(), center = Offset(points[0].x, points[0].y))
+        }
+        drawCircle(solid, radius = r, center = Offset(points[0].x, points[0].y))
         return
     }
+    // 压感指数平滑，消除高频采样的粗细锯齿抖动
+    val smoothP = FloatArray(points.size)
+    smoothP[0] = points[0].pressure.coerceIn(0f, 1f)
+    for (i in 1 until points.size) {
+        smoothP[i] = smoothP[i - 1] * 0.6f + points[i].pressure.coerceIn(0f, 1f) * 0.4f
+    }
+    // 构建平滑二次贝塞尔离散曲线点列 (x, y, width)
+    val curve = ArrayList<Float>(points.size * 6)
+    fun push(x: Float, y: Float, w: Float) { curve.add(x); curve.add(y); curve.add(w) }
+    push(points[0].x, points[0].y, base * sPenWidthFactor(smoothP[0]))
+    if (points.size == 2) {
+        push(points[1].x, points[1].y, base * sPenWidthFactor(smoothP[1]))
+    } else {
+        var sx = points[0].x; var sy = points[0].y; var sw = base * sPenWidthFactor(smoothP[0])
+        for (i in 1 until points.lastIndex) {
+            val cx = points[i].x; val cy = points[i].y
+            val ex = (cx + points[i + 1].x) * 0.5f; val ey = (cy + points[i + 1].y) * 0.5f
+            val ew = base * sPenWidthFactor((smoothP[i] + smoothP[i + 1]) * 0.5f)
+            // 3 段细分二次贝塞尔，保证转弯顺滑且无多边形折角
+            for (step in 1..3) {
+                val t = step / 3f; val inv = 1f - t
+                val px = inv * inv * sx + 2f * inv * t * cx + t * t * ex
+                val py = inv * inv * sy + 2f * inv * t * cy + t * t * ey
+                val pw = sw + (ew - sw) * t
+                push(px, py, pw)
+            }
+            sx = ex; sy = ey; sw = ew
+        }
+        val last = points.last()
+        push(last.x, last.y, base * sPenWidthFactor(smoothP.last()))
+    }
+    val count = curve.size / 3
     val separation = if (solid.luminance() > .35f) Color.Black else Color.White
-    for (pass in if (transparentPaper) 0..1 else 1..1) for (i in 1 until points.size) {
-        val a = points[i - 1]
-        val b = points[i]
-        val w = base * sPenWidthFactor((a.pressure + b.pressure) / 2)
-        drawLine(if (pass == 0) separation.copy(alpha = .55f) else solid, Offset(a.x, a.y), Offset(b.x, b.y),
-            strokeWidth = if (pass == 0) w + 1.dp.toPx() else w, cap = StrokeCap.Round)
+    val haloExtra = 1.1.dp.toPx()
+    for (pass in if (transparentPaper) 0..1 else 1..1) {
+        val drawCol = if (pass == 0) separation.copy(alpha = .45f) else solid
+        for (i in 1 until count) {
+            val aIdx = (i - 1) * 3; val bIdx = i * 3
+            val w = (curve[aIdx + 2] + curve[bIdx + 2]) * 0.5f
+            drawLine(
+                color = drawCol,
+                start = Offset(curve[aIdx], curve[aIdx + 1]),
+                end = Offset(curve[bIdx], curve[bIdx + 1]),
+                strokeWidth = if (pass == 0) w + haloExtra else w,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 }
 

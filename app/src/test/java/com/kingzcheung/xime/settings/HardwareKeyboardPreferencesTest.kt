@@ -77,10 +77,39 @@ class HardwareKeyboardPreferencesTest {
         assertEquals(original, values)
     }
 
-    @Test fun associationInWindowIsOffByDefaultAndPersists() {
-        assertFalse(HardwareKeyboardPreferences.read(context).associationInWindow)
+    @Test fun associationInWindowIsOnByDefaultAndPersists() {
+        assertTrue(HardwareKeyboardPreferences.read(context).associationInWindow)
+        HardwareKeyboardPreferences.set(context, "association_in_window", false)
+        assertEquals(HardwareKeyboardOptions(associationInWindow = false), HardwareKeyboardPreferences.read(context))
         HardwareKeyboardPreferences.set(context, "association_in_window", true)
-        assertEquals(HardwareKeyboardOptions(associationInWindow = true), HardwareKeyboardPreferences.read(context))
+        assertEquals(HardwareKeyboardOptions(), HardwareKeyboardPreferences.read(context))
+    }
+
+    @Test fun candidateModeAndPositionPersistIndependentlyOfToolbar() {
+        whenever(editor.remove(any())).thenAnswer {
+            strings.remove(it.getArgument<String>(0))
+            values.remove(it.getArgument<String>(0))
+            editor
+        }
+        assertEquals(HardwareCandidateMode.FOLLOW_CURSOR, HardwareKeyboardPreferences.read(context).candidateMode)
+        assertNull(HardwareKeyboardPreferences.candidatePosition(context))
+
+        HardwareKeyboardPreferences.setToolbarPosition(context, 0.9f, 0.95f)
+        HardwareKeyboardPreferences.setCandidatePosition(context, 0.2f, 0.3f)
+        assertEquals(0.9f to 0.95f, HardwareKeyboardPreferences.toolbarPosition(context))
+        assertEquals(0.2f to 0.3f, HardwareKeyboardPreferences.candidatePosition(context))
+
+        for (mode in listOf(
+            HardwareCandidateMode.FIXED_BOTTOM,
+            HardwareCandidateMode.FREE_FLOAT,
+            HardwareCandidateMode.FIXED_TOP,
+            HardwareCandidateMode.FOLLOW_CURSOR,
+        )) {
+            HardwareKeyboardPreferences.setCandidateMode(context, mode)
+            val opts = HardwareKeyboardPreferences.read(context)
+            assertEquals(mode, opts.candidateMode)
+            assertEquals(mode == HardwareCandidateMode.FOLLOW_CURSOR, opts.followCursor)
+        }
     }
 
     /** 手柄操作（1.16，用户 11-29 定默认开）：关掉后存下来。 */

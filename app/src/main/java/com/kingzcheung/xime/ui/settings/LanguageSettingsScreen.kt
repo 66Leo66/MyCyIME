@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun LanguageSettingsContent(onOpenSchemaResources: () -> Unit = {}, onOpenDoublePinyin: () -> Unit = {},
     onOpenAuxCode: () -> Unit = {},
-    onOpenChineseInput: () -> Unit = {}, onOpenEnglishInput: () -> Unit = {}, onImportSchema: () -> Unit = {},
+    onOpenChineseInput: () -> Unit = {}, onOpenEnglishInput: () -> Unit = {}, onOpenJapaneseInput: () -> Unit = {}, onImportSchema: () -> Unit = {},
     onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,7 +149,7 @@ fun LanguageSettingsContent(onOpenSchemaResources: () -> Unit = {}, onOpenDouble
                                 }
                             })
                         }
-                        // 日语是插件：轻量版的词库和转换引擎是下载的，没下好时在这里说明、给下载按钮。
+                        // 日语的词库和转换引擎（轻量版）是下载的，同下面各语言的补全词表：没下好时在这里说明、给下载按钮。
                         if (checked && language == InputLanguage.JAPANESE) JapanesePackStatus(
                             Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp))
                         if (expanded && selected != null) InputProfileSelectors(pickableProfiles, selected,
@@ -191,7 +191,7 @@ fun LanguageSettingsContent(onOpenSchemaResources: () -> Unit = {}, onOpenDouble
                                 finally { saving = false }
                             }
                         }
-                        // 西班牙、德、法、俄语的补全词表在商店里，开启时自动下载；没下好时在这里说一声。
+                        // 各语言的补全词表在「扩展 › 模型 › 语言」，开启时自动下载；没下好时在这里说一声。
                         if (checked) LetterLanguage.of(language)?.let {
                             WordListStatus(it, Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp))
                         }
@@ -244,6 +244,11 @@ fun LanguageSettingsContent(onOpenSchemaResources: () -> Unit = {}, onOpenDouble
                         onClick = onOpenChineseInput, showArrow = true)
                     SettingsItem(Icons.TwoTone.Abc, "英文输入", "自动切英文、自动加空格、邮箱后缀",
                         onClick = onOpenEnglishInput, showArrow = true)
+                    if (InputLanguage.JAPANESE in languages) {
+                        HorizontalDivider()
+                        SettingsItem(Icons.TwoTone.Translate, "日语输入", "假名直出、长音键、手写笔顺容错、查词读音",
+                            onClick = onOpenJapaneseInput, showArrow = true)
+                    }
                 }
             }
             // 语言键切换方式放在输入设置后面收尾，不再夹在方案和输入设置中间。

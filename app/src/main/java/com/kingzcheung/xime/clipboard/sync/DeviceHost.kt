@@ -520,7 +520,7 @@ object DeviceHost {
         .put("data_name", JSONObject.NULL).put("source", "CyIME-Android").put("stamp", stamp)
 
     /** 电脑轮询时剪贴板没换（复制时间只看描述，不算读取）就给上次的结果，不再读内容（用户 11-01 嫌读剪贴板太多）。 */
-    private var lastServed: Pair<Long, ClipboardProfile?>? = null
+    @Volatile private var lastServed: Pair<Long, ClipboardProfile?>? = null
 
     /** The clipboard with its order number ([ClipboardClock]). */
     private fun readClipboard(): Pair<ClipboardProfile, Long>? {
@@ -529,24 +529,45 @@ object DeviceHost {
         return profile to ClipboardClock.noteLocal(profile.hash, copiedAt)
     }
 
-    /** Only plain, non-sensitive text is served; incognito and password-manager copies stay local. */
-    private fun readClipboardText(): ClipboardProfile? = runBlocking(Dispatchers.Main) {
-        if (IncognitoState.active || SettingsPreferences.isIncognito(context)) return@runBlocking null
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as AndroidClipboardManager
-        val stamp = try { manager.primaryClipDescription?.timestamp ?: 0L } catch (_: SecurityException) { return@runBlocking null }
-        lastServed?.takeIf { stamp != 0L && it.first == stamp }?.let { return@runBlocking it.second }
-        val clip = try { manager.primaryClip } catch (_: SecurityException) { null } ?: return@runBlocking null
-        val description = clip.description
-        val profile = run profile@{
-            if (description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
-                description?.label == VerificationCodeSmsReceiver.CLIP_LABEL) return@profile null
-            val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-            if (text.isNullOrBlank() || text.contains('\u0000')) return@profile null
-            if (com.kingzcheung.xime.contacts.ContactSuggestions.isContactText(text)) return@profile null
-            ClipboardProfile.fromText(text).takeIf { it.size <= MAX_TEXT }
+    /** 主线程上只读系统剪贴板本身（几次系统调用）；读到的原文。 */
+    private sealed class RawClip {
+        object Blocked : RawClip()
+        class Cached(val profile: ClipboardProfile?) : RawClip()
+        class Fresh(val stamp: Long, val text: String?) : RawClip()
+    }
+
+    /**
+     * Only plain, non-sensitive text is served; incognito and password-manager copies stay local.
+     * 电脑来取时（G9c）主线程只做系统剪贴板那几次读取；算哈希、查通讯录、量大小都在服务线程上做，
+     * 原来整段放在 runBlocking(Main) 里，复制了大段文字时每次被取都要在主线程上把全文编码两遍、算 SHA-256，键盘跟着卡。
+     * 超过 [MAX_TEXT] 的先按字数挡掉，不再先编码再比大小。
+     */
+    private fun readClipboardText(): ClipboardProfile? {
+        val raw = runBlocking(Dispatchers.Main) { readSystemClip() }
+        return when (raw) {
+            RawClip.Blocked -> null
+            is RawClip.Cached -> raw.profile
+            is RawClip.Fresh -> profileOf(raw.text).also { lastServed = raw.stamp to it }
         }
-        lastServed = (description?.timestamp ?: 0L) to profile
-        profile
+    }
+
+    private fun readSystemClip(): RawClip {
+        if (IncognitoState.active || SettingsPreferences.isIncognito(context)) return RawClip.Blocked
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as AndroidClipboardManager
+        val stamp = try { manager.primaryClipDescription?.timestamp ?: 0L } catch (_: SecurityException) { return RawClip.Blocked }
+        lastServed?.takeIf { stamp != 0L && it.first == stamp }?.let { return RawClip.Cached(it.second) }
+        val clip = try { manager.primaryClip } catch (_: SecurityException) { null } ?: return RawClip.Blocked
+        val description = clip.description
+        val timestamp = description?.timestamp ?: 0L
+        if (description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true ||
+            description?.label == VerificationCodeSmsReceiver.CLIP_LABEL) return RawClip.Fresh(timestamp, null)
+        return RawClip.Fresh(timestamp, clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString())
+    }
+
+    private fun profileOf(text: String?): ClipboardProfile? {
+        if (text.isNullOrBlank() || text.length > MAX_TEXT || text.contains('\u0000')) return null
+        if (com.kingzcheung.xime.contacts.ContactSuggestions.isContactText(text)) return null
+        return ClipboardProfile.fromText(text).takeIf { it.size <= MAX_TEXT }
     }
 
     private fun authorize(header: String?): HostedDevice? {

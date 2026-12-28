@@ -18,16 +18,27 @@ import com.kingzcheung.xime.settings.SettingsPreferences
 import com.kingzcheung.xime.settings.SpellingPatches
 import java.util.concurrent.FutureTask
 
-/** 只有本机键位表生成的双拼才解释尾码。导入方案即使声明双拼，也由自己的拼写规则处理。 */
-internal data class DirectAuxLayout(val shape: String, val pairs: List<String>, val fourteen: Boolean) {
+/**
+ * 只有本机键位表生成的双拼才解释尾码。导入方案即使声明双拼，也由自己的拼写规则处理。
+ * [fullPinyin]：本机全拼 26 键开了「全拼直接辅助」（12-13，默认关），引擎只认「完整拼音 + 拼音里不会出现的两码」（xiaold），
+ * 见 jni/cyime_rime/full_pinyin_aux.h。合并键的全拼按键本身就有两种读法，不做。
+ */
+internal data class DirectAuxLayout(val shape: String, val pairs: List<String>, val fourteen: Boolean,
+                                    val fullPinyin: Boolean = false) {
     companion object {
-        fun resolve(profile: InputProfile, shape: String?): DirectAuxLayout? {
-            if (shape == null || profile.language != InputLanguage.CHINESE || profile.mode != InputMode.KEYBOARD ||
-                profile.scheme != InputScheme.DOUBLE_PINYIN) return null
+        fun resolve(profile: InputProfile, shape: String?, doublePinyin: Boolean = true,
+                    fullPinyin: Boolean = false): DirectAuxLayout? {
+            if (shape == null || profile.language != InputLanguage.CHINESE || profile.mode != InputMode.KEYBOARD) return null
+            val full = when (profile.scheme) {
+                InputScheme.PINYIN -> if (fullPinyin) true else return null
+                InputScheme.DOUBLE_PINYIN -> if (doublePinyin) false else return null
+                else -> return null
+            }
             val id = (profile.engineProfile as? EngineProfile.Rime)?.schemaId ?: return null
-            if (DoublePinyinSchemes.find(id) == null) return null
+            if (!full && DoublePinyinSchemes.find(id) == null) return null
             return when {
-                profile.layout.kind == LayoutKind.ALPHABETIC -> DirectAuxLayout(shape, emptyList(), false)
+                profile.layout.kind == LayoutKind.ALPHABETIC -> DirectAuxLayout(shape, emptyList(), false, full)
+                full -> null
                 profile.layout == InputLayout.MERGED14 -> DirectAuxLayout(shape, merged14Groups, true)
                 profile.layout.kind == LayoutKind.MERGED ->
                     CustomKeyboardLayouts.find(profile.layout.id)?.mergedGroups?.takeIf { it.isNotEmpty() }
@@ -62,7 +73,7 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
 
     /** 「辅」开着、正在补码（九键 / 14 键 / 没选形码表的 26 键这时显示笔画声调小键盘）。 */
     @Volatile var open: Boolean = false
-        private set
+        internal set
 
     /** 开着时是不是用小键盘（不是字母形码）。 */
     @Volatile var padOpen: Boolean = false
@@ -75,6 +86,12 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         const val DONE = "aux_done"
         const val CANCEL = "aux_cancel"
         const val BACK = "aux_back"
+        /**
+         * 键盘上划的一笔、展开页笔画行点的一笔（"stroke_filter:h"）：直接给当前输入结尾那个字加笔画条件，走引擎，整句候选都筛
+         * （以前只在界面上筛已经载入的候选，空格上屏的还是没筛的，GitHub 991）。不以 aux_ 开头，免得被当成「辅」小键盘的键。
+         * 只要布局能用辅助码就收，不看「笔画筛选」开关：这是用户在「键上滑动」里自己选的。
+         */
+        const val STROKE_FILTER_PREFIX = "stroke_filter:"
         /** 旧版合并开关（笔画+声调），仅用于向后兼容读取默认值；新版拆分为 [STROKE_KEY] 与 [TONE_KEY]。 */
         const val ENABLED_KEY = "aux_code_enabled"
         /** 笔画筛选开关（展开候选页底部五笔画 + 引导输入 hspnz + 无形码表时的双拼直接笔画），默认关。 */
@@ -91,6 +108,8 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         const val SEMICOLON_KEY = "aux_code_semicolon"
         /** 大写字母输入形码（打拼音时用 Shift 或长按输入大写字母追加 1–2 码形码，如 xiaoLD / xnLD，不显示「辅」键）。 */
         const val UPPERCASE_KEY = "aux_code_uppercase"
+        /** 全拼直接辅助（12-13，默认关）：全拼打完拼音直接接两码形码（xiaold → 小），只认拼音里不会出现的两码，完整拼音不受影响。 */
+        const val FULL_PINYIN_AUTO_KEY = "aux_code_auto_full_pinyin"
         /** 候选栏右侧显式显示独立「辅」按钮，默认关（仅在需要点「辅」键引导时打开）。 */
         const val CHIP_KEY = "aux_code_show_chip"
 
@@ -160,6 +179,14 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
          * - 已选字母形码表（小鹤/自然码）且当前布局支持敲字母/合并字母（26 键、14 键、自建合并键）时走键面形码，不弹小键盘；
          * - 仅在开启「笔画与声调辅助」且（未选形码表，或当前为九键无法敲字母形码）时弹小键盘。
          */
+        /**
+         * 辅助码开关都关着时，进键前要不要清掉会话。键上划的笔画（只开了「键上滑动：笔画」）要一笔一笔累加到上屏，
+         * 不能每个键都清（12-18 他：划一笔能筛，再划就「停了没反应」，每笔都只剩最后一笔）。
+         */
+        internal fun dropsWhenAuxOff(session: AuxCodeSession, open: Boolean, padOpen: Boolean,
+                                     strokeFilterAvailable: Boolean): Boolean =
+            open || padOpen || (!session.isEmpty && !(strokeFilterAvailable && session.strokesOnly()))
+
         internal fun shouldUsePad(
             hardware: Boolean,
             strokeToneEnabled: Boolean,
@@ -196,11 +223,17 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         return strokeOrToneOn() || toneDigitsOn() || activeShapeSchema(state.inputProfile, hardware) != null
     }
 
+    /** 键盘划笔画、展开页笔画行：中文、布局能用辅助码就行（不要求打开「笔画筛选」等辅助码开关）。 */
+    private fun strokeFilterAvailable(): Boolean {
+        val state = service.uiState.value
+        return !state.isAsciiMode && layoutSupports(state.inputProfile)
+    }
+
     /** 当前组合是否挂着有效的辅助码筛选条件（供九键滑行备选等跳过未筛同音词）。 */
     fun hasActiveConditions(): Boolean = !session.isEmpty
 
     private fun hasActiveOrQueuedComposition(): Boolean =
-        service.candidateState.value.isComposing || !service.rimeEngine.readQueuedComposition()?.input.isNullOrEmpty()
+        service.candidateState.value.isComposing || !service.rimeEngine.readQueuedInput().isNullOrEmpty()
 
     /** 分号引导开关已就绪（供主线程按键回调把分号排入按键队列，避免连打时主线程 isComposing 尚未刷新而提前当标点上屏）。 */
     fun semicolonTriggerArmed(): Boolean {
@@ -238,7 +271,7 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         if (!uppercaseAuxOn() || activeShapeSchema(hardware = hardwareEvent != null) == null) return false
         if (service.keyboardViewModel.shiftMode.value == com.kingzcheung.xime.viewmodel.ShiftMode.CAPS) return false
         if (hardwareEvent?.isCapsLockOn == true && !hardwareEvent.isShiftPressed) return false
-        val input = service.rimeEngine.readQueuedComposition()?.input?.takeIf { it.isNotEmpty() }
+        val input = service.rimeEngine.readQueuedInput()?.takeIf { it.isNotEmpty() }
             ?: service.candidateState.value.inputText
         if (input.isEmpty() || isUnicodeCodeInput(input) || input.all { it in 'A'..'Z' }) return false
         if (session.shapeCountAtEnd(input) >= 2) return false
@@ -283,14 +316,14 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
 
     private fun toneDigitsOn(): Boolean = prefs().getBoolean(TONE_DIGITS_KEY, false)
 
-    /** 实体键盘的 1–5 与对称 6–9、0 要不要交给辅助码（主线程，按键还没排队时问）：补码开着，或开了「数字键直接打声调」且正在打字。 */
+    /**
+     * 实体键盘的 1–5 与对称 6–9、0 要不要交给辅助码（主线程，按键还没排队时问）：
+     * 仅在已通过 `;`、`` ` `` 或「辅」显式打开引导补码且开启声调时接管；触屏「数字键直接打声调」绝不抢占物理键盘数字选词。
+     */
     fun takesHardwareDigit(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode !in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 || event.isShiftPressed || event.isCtrlPressed ||
             event.isAltPressed || event.isMetaPressed) return false
-        if (open && (toneOn() || toneDigitsOn())) return true
-        val digitText = ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
-        if (service.keyRouter.unicodeCodeDigit(digitText) || service.keyRouter.continuesPhraseCode(digitText)) return false
-        return toneDigitsOn() && service.candidateState.value.isComposing && available(hardware = true)
+        return open && (toneOn() || toneDigitsOn()) && available(hardware = true)
     }
 
     /**
@@ -301,14 +334,33 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         if (session.isEmpty && !open) return false
         var consumed = false
         val result = service.rimeEngine.editAuxCode { input ->
+            session.prune(input)
+            // 九键删拼音不经 onResult：上一下删掉拼音后，小键盘这条在这里挪到新的结尾。
+            if (reopenPad && !session.isOpen && input.isNotEmpty()) session.toggle(input)
+            reopenPad = false
+            // 小键盘开着、这个字的码已经删空（12-13 平板走查 N3）：不收小键盘，这一下照常删拼音。
+            // 以前删空后再按一下就收起小键盘，手指下一下落在主键盘的字母上（26 键是 o），连点删除一定会误打字母。
+            // 「删除只有一种」：先删辅助码，删完删拼音，小键盘一直留着，点「完成」/「辅」/上屏才收。
+            if (padOpen && session.openCodesEmpty() && input.isNotEmpty()) {
+                reopenPad = true
+                return@editAuxCode null
+            }
             consumed = session.backspace(input)
             if (consumed) session.spec(::allowed) else null
         }
-        if (consumed) {
-            refreshState()
-            publish(result)
-        }
+        if (consumed || shownStale()) refreshState()
+        if (consumed) publish(result)
         return consumed
+    }
+
+    /** 小键盘开着时删掉了一个拼音字母：等这一下的结果出来，在新的结尾重新开这一条（小键盘不收）。 */
+    private var reopenPad = false
+
+    /** 显示的「辅 …」、小键盘开没开和会话对不上（上屏、清空、换键盘时会话已经清了，候选栏还留着旧标签，N1）。 */
+    private fun shownStale(): Boolean {
+        val shown = service.candidateState.value
+        return label != session.label() || open != session.isOpen ||
+            shown.auxCodeLabel != label || shown.auxCodeOpen != open || (!session.isOpen && padOpen)
     }
 
     /**
@@ -318,7 +370,7 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
     fun handle(key: String, hardwareEvent: KeyEvent?, exactSwipe: Boolean = false,
                isShifted: Boolean = false, publish: (RimeProcessResult?) -> Unit): Boolean {
         prepareDirect()
-        val queuedLen = service.rimeEngine.readQueuedComposition()?.input?.length ?: 0
+        val queuedLen = service.rimeEngine.readQueuedInput()?.length ?: 0
         flushPendingDirectTable(waitIfReady = maxOf(service.candidateState.value.inputText.length, queuedLen) >= 2)
         val hardware = hardwareEvent != null
         val single = key.singleOrNull()
@@ -328,17 +380,26 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
             it.isLetter() && (isShifted || hardwareEvent?.isShiftPressed == true || it in 'A'..'Z') &&
                 !hardwareEvent.hasCtrlAltMeta()
         }
-        val toneDigitCandidate = tone != null && toneDigitsOn() &&
+        val toneDigitCandidate = !hardware && tone != null && toneDigitsOn() &&
             service.keyboardViewModel.keyboardState.value !is com.kingzcheung.xime.ui.keyboard.KeyboardLayoutState.Number &&
             !service.keyRouter.unicodeCodeDigit(key) && !service.keyRouter.continuesPhraseCode(key)
-        val candidate = key == KEY || key.startsWith(PAD_PREFIX) || (key == SpellingPatches.AUX_CODE_TRIGGER && hardware) ||
+        val strokeFilter = key.startsWith(STROKE_FILTER_PREFIX)
+        val candidate = key == KEY || key.startsWith(PAD_PREFIX) || strokeFilter || (key == SpellingPatches.AUX_CODE_TRIGGER && hardware) ||
             semicolonAux || toneDigitCandidate || (uppercaseChar != null && uppercaseAuxOn()) || !session.isEmpty
         if (!candidate) return false
-        if (!available(hardware) || (padOpen && !strokeOrToneOn())) {
+        // 这几种键只给辅助码用：用不了时也吃掉，不能当文字打出去。
+        val ownKey = key == KEY || key.startsWith(PAD_PREFIX) || strokeFilter
+        // 只开了「键上滑动：笔画筛选」、没开别的辅助码时，划下的笔画条件要一直留到上屏（空格上屏的是筛过的，GitHub 991）。
+        val usable = available(hardware) || (strokeFilter || !session.isEmpty) && strokeFilterAvailable()
+        if (!usable || (padOpen && !strokeOrToneOn())) {
             if (!session.isEmpty || open || padOpen) reset()
-            if (!available(hardware)) return key == KEY || key.startsWith(PAD_PREFIX)
+            if (!usable) return ownKey
         }
-        if (!hasActiveOrQueuedComposition() && session.isEmpty) return key == KEY || key.startsWith(PAD_PREFIX)
+        if (!hasActiveOrQueuedComposition() && session.isEmpty) {
+            if (shownStale()) refreshState()
+            return ownKey
+        }
+        val wasActive = !session.isEmpty
         var consumed = false
         var closeAfter = false
         val result = service.rimeEngine.editAuxCode { input ->
@@ -350,7 +411,9 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
             }
             session.spec(::allowed)
         }
-        if (consumed || closeAfter) refreshState()
+        if (wasActive && session.isEmpty && !consumed) service.rimeEngine.clearAuxCode()
+        // 上屏、清空后打的第一个键：会话在上面 prune 里清了，标签要跟着去掉（N1：旧「辅 丿ˋ」一直挂着，候选其实没筛）。
+        if (consumed || closeAfter || shownStale()) refreshState()
         if (consumed) publish(result)
         return consumed
     }
@@ -400,6 +463,11 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
                 return true
             }
             key == BACK -> { session.backspace(input); return true }
+            key.startsWith(STROKE_FILTER_PREFIX) -> {
+                val stroke = key.removePrefix(STROKE_FILTER_PREFIX).singleOrNull()?.uppercaseChar() ?: return true
+                session.addStrokeAtEnd(input, stroke)
+                return true
+            }
             key.startsWith(PAD_PREFIX) -> {
                 val code = key.removePrefix(PAD_PREFIX).singleOrNull() ?: return true
                 if (!session.isOpen) session.toggle(input)
@@ -474,11 +542,15 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
 
     fun prepareDirect(refresh: Boolean = false) {
         val state = service.uiState.value
-        if (!available() && (!session.isEmpty || open || padOpen)) reset()
+        if (!available() && dropsWhenAuxOff(session, open, padOpen, strokeFilterAvailable())) reset()
         val schema = if (state.isAsciiMode) "" else state.currentSchemaId
+        // 换方案、换键盘、中英切换：上一个键盘的辅助码不带过来（N1：26 键的「辅 一」跟到 14 键、小鹤）。
+        if (directSchema != null && schema != directSchema) reset()
         if (!refresh && schema == directSchema) return
-        val want = if (schema.isNotEmpty() && directEnabled(prefs()))
-            DirectAuxLayout.resolve(state.inputProfile, directShapeSchema(state.inputProfile)) else null
+        val want = if (schema.isEmpty()) null else DirectAuxLayout.resolve(state.inputProfile,
+            directShapeSchema(state.inputProfile), doublePinyin = directEnabled(prefs()),
+            // 全拼只用形码表（笔画 hspnz 里 sh、zh 等会和拼音撞）。
+            fullPinyin = prefs().getBoolean(FULL_PINYIN_AUTO_KEY, false) && activeShapeSchema(state.inputProfile) != null)
         val previous = directSchema
         directSchema = schema
         if (previous != null && directLayout == want) return
@@ -496,7 +568,7 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
         }
         service.rimeEngine.setAuxAuto(ByteArray(0))
         val assets = service.assets
-        val task = FutureTask { AuxCodeTables.directTable({ assets.open(it) }, want.shape, want.pairs, want.fourteen) }
+        val task = FutureTask { AuxCodeTables.directTable({ assets.open(it) }, want.shape, want.pairs, want.fourteen, want.fullPinyin) }
         pendingTable = task
         Thread(task, "aux-code-auto").apply { isDaemon = true; start() }
     }
@@ -522,15 +594,26 @@ internal class AuxCodeController(private val service: XimeInputMethodService) {
     fun onResult(result: RimeProcessResult) {
         if (result.inputText.length == 1) prepareDirect(refresh = true)
         flushPendingDirectTable(waitIfReady = result.inputText.length >= 2)
-        if (session.isEmpty) {
-            if (!warmed && directLayout == null && result.inputText.isNotEmpty()) warm()
+        if (reopenPad) {
+            reopenPad = false
+            session.prune(result.inputText)
+            if (result.inputText.isNotEmpty() && !session.isOpen) session.toggle(result.inputText)
+            refreshState()
             return
         }
-        if (session.prune(result.inputText)) refreshState()
+        if (session.isEmpty) {
+            if (!warmed && directLayout == null && result.inputText.isNotEmpty()) warm()
+            // 会话空了但候选栏还挂着旧标签（上屏、清空走的路不经这里时），这一次结果顺手去掉。只比几个字段。
+            if (label.isNotEmpty() || open || padOpen || service.candidateState.value.auxCodeLabel.isNotEmpty()) refreshState()
+            return
+        }
+        if (session.prune(result.inputText) || shownStale()) refreshState()
     }
 
     fun reset() {
-        if (session.isEmpty && label.isEmpty() && !open) return
+        if (session.isEmpty && label.isEmpty() && !open && !padOpen && !reopenPad &&
+            service.candidateState.value.auxCodeLabel.isEmpty()) return
+        reopenPad = false
         session.reset()
         service.rimeEngine.clearAuxCode()
         refreshState()

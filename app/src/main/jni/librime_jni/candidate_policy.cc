@@ -32,6 +32,7 @@
 #include <rime/resource.h>
 #include <rime/service.h>
 #include <rime/translation.h>
+#include <pinyin_syllable_selection.h>
 #include <t9_ngram_model.h>
 #include <t9_pinyin_map.h>
 #include <t9_sentence_scorer.h>
@@ -309,6 +310,8 @@ struct PhraseContext {
   // Explicit auxiliary filter (cyime_aux) or double-pinyin direct auxiliary table (cyime_aux_auto) is active.
   bool explicit_aux = false;
   bool auto_aux = false;
+  // A reading is chosen on the left rail (pinyin_selection::HasActiveSelection): words with Latin letters are dropped.
+  bool reading_chosen = false;
 };
 
 // 14 keys (2026-12-08, 「14 键本身就有这种重码，所以尽可能用权重去修」): a key covers two letters, so the keys typed
@@ -332,7 +335,8 @@ class PolicyTranslation : public Translation {
                     bool deep_mixed = false, bool common_english_only = false,
                     const PhraseContext& context = {})
       : source_(source), end_(input.size()), drop_corrections_(drop_corrections),
-        merged_corrections_(merged_corrections), common_english_only_(common_english_only) {
+        merged_corrections_(merged_corrections), common_english_only_(common_english_only),
+        reading_chosen_(context.reading_chosen) {
     // Bound the work independently of dictionary size. This is native candidate
     // identity-preserving ordering, not a separate UI list with stale indices.
     for (size_t i = 0; i < 64 && !source_->exhausted(); ++i) {
@@ -479,6 +483,11 @@ class PolicyTranslation : public Translation {
           auto previous = insertion - 1;
           const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(*previous));
           if (SameWordOtherCase(*previous, input, end_)) { insertion = previous; continue; }
+          // 2026-12-14 (emulator, ok 5th with and without 邻键纠错 since 1.16.11): the mixed words that only start with
+          // what was typed (OK啊 OK了 OK吗 …, completions from cyime_cn_en) came between OK and ok and stopped it, so the
+          // rule above never reached the guessed 偶看 欧卡. A completion is longer than what was typed; the word the keys
+          // spell in full goes ahead of it (as a learned completion gives way to a word spelt in full, learned_spelling.h).
+          if (phrase && phrase->type() == "completion") { insertion = previous; continue; }
           if (!phrase || HanCharacters(phrase->text()).empty() ||
               (SpellingCoverage(phrase) >= 1.0 && !Corrected(phrase))) break;
           if (english && !Corrected(phrase) && phrase->weight() >= *english) break;
@@ -1065,9 +1074,13 @@ class PolicyTranslation : public Translation {
     const double* weight = EnglishWeight(text);
     return weight && *weight < english_common;
   }
+  static bool HasLatin(const std::string& text) {
+    return std::any_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 0x80 && std::isalpha(ch); });
+  }
   an<Candidate> Prepare(an<Candidate> cand) {
     if (!cand || hidden.count(cand->text())) return nullptr;
     if (common_english_only_ && UncommonEnglish(cand)) return nullptr;
+    if (reading_chosen_ && HasLatin(cand->text())) return nullptr;
     // Two letters or fewer in full pinyin: only a one-key slip on a whole syllable is corrected (wp → 我, ni typed
     // nu). A correction that reads the letters as a longer syllable invents one (2026-11-11: ok gave 空 kong second,
     // and an emoji for it third, only with 邻键纠错 on). Longer input keeps every correction.
@@ -1079,8 +1092,13 @@ class PolicyTranslation : public Translation {
     }
     // Merged keys (14 keys, translator/cyime_merged_key_neighbors): a key covers two letters, so nearly every word is
     // one neighbouring key away from what was typed, and corrected words filled the menu (yijinghao: 于静瑶, 偷井盖
-    // before 已经; taidake: 还打嗝, 要发歌). Only the first corrected reading of all the keys stays (太大了 for 太大可,
-    // the word or the sentence the word model chose); corrected words for part of the keys are dropped.
+    // before 已经; taidake: 还打嗝, 要发歌). Only the first [kMergedWholeCorrections] corrected readings of all the keys
+    // stay (太大了 for 太大可, the word or the sentence the word model chose); corrected words for part of the keys are
+    // dropped. 2026-12-14 (tablet gi7, ZGUBGGUO: o pressed as the ui key): with one, 在英国 (Z read as zai, plus a slip)
+    // came first and took the place, and 中国 was nowhere, not even in the expanded candidates. Three, measured on the
+    // 4,812 one-slip sentences of tune-1127 with the measured keys (together with the corrected sentence kept behind
+    // the typed choice, t9_sentence_rescore.cc): target in the first 5 62.7% -> 65.8%; typed right first 74.5%
+    // unchanged, first 5 77.8% -> 77.7% (5 of 6,457 moved from 5th to 6th or 7th); cloud per key median +0.1 ms.
     if (merged_corrections_) {
       if (const auto p = As<Phrase>(Candidate::GetGenuineCandidate(cand))) {
         const auto& marks = p->correction_marks();
@@ -1088,8 +1106,9 @@ class PolicyTranslation : public Translation {
           // One slip corrects one syllable. A reading through more corrected syllables (GABGZGUBQUE: 当众侮辱 for
           // 刚准确) is listed only where the word model put it first (t9/slip_correction_margin, paid per syllable).
           const bool one_slip = std::count(marks.begin(), marks.end(), '=') == 1;
-          if (cand->end() != end_ || merged_corrected_whole_ || (!one_slip && !head_.empty())) return nullptr;
-          merged_corrected_whole_ = true;
+          if (cand->end() != end_ || merged_corrected_whole_ >= kMergedWholeCorrections || (!one_slip && !head_.empty()))
+            return nullptr;
+          ++merged_corrected_whole_;
         }
       }
     }
@@ -1114,8 +1133,11 @@ class PolicyTranslation : public Translation {
   size_t end_, position_ = 0, tail_position_ = 0;
   bool drop_corrections_ = false;
   bool merged_corrections_ = false;
-  bool merged_corrected_whole_ = false;
+  // Corrected readings of all the keys listed so far (merged keys); see Prepare.
+  static constexpr int kMergedWholeCorrections = 3;
+  int merged_corrected_whole_ = 0;
   bool common_english_only_ = false;
+  bool reading_chosen_ = false;
   CandidateList head_;
   CandidateList tail_;  // read ahead past the first 64 for a mixed word (deep_mixed), not yet prepared
   std::set<std::string> seen_;
@@ -1318,6 +1340,7 @@ class CandidatePolicy : public Filter {
     context.fuzzy_lead_margin = fuzzy_lead_margin_;
     context.explicit_aux = explicit_aux;
     context.auto_aux = auto_aux;
+    context.reading_chosen = cyime::pinyin_selection::HasActiveSelection(*engine_->context(), engine_->schema());
     return New<PolicyTranslation>(source, input, numeric, omission,
                                   edits, idle && numeric ? pending_digit_edit : nullptr,
                                   whole || tail ? &particles_ : nullptr, tail ? comp.back().start : 0, short_letters,
@@ -1494,11 +1517,11 @@ bool RefineOmission(rime::Context* context) {
   return keep;
 }
 
-void InitializeCandidatePolicy(const std::string& user_dir) {
+void InitializeCandidatePolicy(const std::string& user_dir, const std::string& shared_dir) {
   hidden.clear();
   std::string line;
   hidden_path = user_dir + "/cyime-hidden-candidates.txt";
-  LoadEnglishWeights(user_dir + "/cyime_english_weights.txt");
+  LoadEnglishWeights(shared_dir + "/cyime_english_weights.txt");
   std::ifstream preferences(hidden_path);
   while (std::getline(preferences, line)) if (!line.empty()) hidden.insert(line);
   Registry::instance().Register("cyime_candidate_policy", new Component<CandidatePolicy>());

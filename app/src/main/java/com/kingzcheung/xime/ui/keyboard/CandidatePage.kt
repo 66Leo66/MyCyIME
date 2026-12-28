@@ -331,6 +331,7 @@ private fun CandidatePageContent(
                                 CandidateRailSymbolKey(
                                     text = item,
                                     onClick = {
+                                        onHapticFeedback?.invoke()
                                         if (isPinyinRail) callbacks.onRailPinyinSelect?.invoke(index)
                                         else callbacks.onCommitText?.invoke(item)
                                     },
@@ -359,6 +360,7 @@ private fun CandidatePageContent(
                                     CandidateRailSymbolKey(
                                         text = item,
                                         onClick = {
+                                            onHapticFeedback?.invoke()
                                             if (isPinyinRail) callbacks.onRailPinyinSelect?.invoke(index)
                                             else callbacks.onCommitText?.invoke(item)
                                         },
@@ -674,7 +676,8 @@ private fun CandidatePageItem(
 ) {
     val displayComment = if (showComment) entry.comment.replace("~", "") else ""
     val annotated = remember(entry.text, displayComment, textColor, textSizeSp) {
-        buildAnnotatedString {
+        // 手机字体缺字形的字（𰻝 这类扩展区字）换内置补字字体，见 ExtHanGlyphs。
+        ExtHanGlyphs.styled(buildAnnotatedString {
             withStyle(
                 SpanStyle(
                     color = textColor,
@@ -696,7 +699,7 @@ private fun CandidatePageItem(
                     append(displayComment)
                 }
             }
-        }
+        })
     }
 
     val interactionSource = remember { MutableInteractionSource() }

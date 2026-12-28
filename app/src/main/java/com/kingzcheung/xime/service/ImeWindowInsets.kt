@@ -325,11 +325,30 @@ private fun imeNavButtonHeightInDecorPx(decor: View): Int {
  * 系统切换输入法时可以先派发 insets，过几帧才添加、移动或移除导航按钮，且不再派发。
  * 按钮是键盘的兄弟视图，键盘自己的宽高没变也要查。只在窗口布局时比对，读数没变不更新状态。
  */
-internal fun View.observeKeyboardBottomInsets(window: Window?, update: (WindowInsets) -> Unit) {
+internal fun View.observeKeyboardBottomInsets(window: Window?, update: (WindowInsets) -> Unit) =
+    observeKeyboardBottomInsets(window, update, onWindowOriginChanged = null)
+
+internal fun View.observeKeyboardBottomInsets(
+    window: Window?,
+    update: (WindowInsets) -> Unit,
+    onWindowOriginChanged: (() -> Unit)?,
+) {
     var pending: OneShotPreDrawListener? = null
     var lastInsets: WindowInsets? = null
     var lastButtons = -1
     var lastHostGap = -1
+    var lastOriginX = Int.MIN_VALUE
+    var lastOriginY = Int.MIN_VALUE
+    val originTmp = IntArray(2)
+
+    fun checkWindowOrigin() {
+        if (!isAttachedToWindow) return
+        getLocationInWindow(originTmp)
+        val changed = originTmp[0] != lastOriginX || originTmp[1] != lastOriginY
+        lastOriginX = originTmp[0]
+        lastOriginY = originTmp[1]
+        if (changed) onWindowOriginChanged?.invoke()
+    }
 
     fun read(dispatched: WindowInsets? = null) {
         // 全屏 IME 自己处理系统栏。父布局可能已消费子视图的那一份，不能让它覆盖窗口原值。
@@ -344,6 +363,7 @@ internal fun View.observeKeyboardBottomInsets(window: Window?, update: (WindowIn
     }
 
     val layout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+        checkWindowOrigin()
         // 窗口显示标记可能晚于这次布局；键盘已经挂载并显示时就以实测值为准。
         if (isShown) read()
     }
@@ -358,9 +378,14 @@ internal fun View.observeKeyboardBottomInsets(window: Window?, update: (WindowIn
             lastInsets = null
             lastButtons = -1
             lastHostGap = -1
+            lastOriginX = Int.MIN_VALUE
+            lastOriginY = Int.MIN_VALUE
         }
     })
-    if (isAttachedToWindow) viewTreeObserver.addOnGlobalLayoutListener(layout)
+    if (isAttachedToWindow) {
+        viewTreeObserver.addOnGlobalLayoutListener(layout)
+        checkWindowOrigin()
+    }
     setOnApplyWindowInsetsListener { view, insets ->
         pending?.removeListener()
         read(insets)

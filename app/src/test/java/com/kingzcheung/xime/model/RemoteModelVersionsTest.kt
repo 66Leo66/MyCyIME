@@ -141,4 +141,26 @@ class RemoteModelVersionsTest {
         assertFalse(RemoteModelVersions.pinned(ModelVersion("1", files = listOf(file), archiveUrl = "https://example.com/a.tar.bz2")))
         assertFalse(RemoteModelVersions.pinned(ModelVersion("1")))
     }
+
+    /** 1.16.11：网上目录还写着只有 .lm 的 v10d，内置的 v10d-dr5pro 带着同一个 .lm 加重排；v10d 不能排到前面当「新版」。 */
+    @Test fun remoteVersionWhoseFilesTheAppAlreadyShipsIsNotNewer() {
+        val ngram = BuiltinModelCatalog.models.first { it.id == CandidateModelCatalog.NGRAM }
+        val lm = ngram.versions.first().files.first { it.name == "t9_ngram.lm" }
+        val remote = ModelIndexLoader.parseModelsIndex("""
+            models:
+              - id: ${CandidateModelCatalog.NGRAM}
+                name: 整句模型
+                category: candidate
+                versions:
+                  - version: v10d
+                    files:
+                      - name: t9_ngram.lm
+                        url: "https://github.com/Cyletix/CyIME/releases/download/models/sentence-model-v10d.lm"
+                        sha256: "${lm.sha256}"
+                        sizeBytes: ${lm.sizeBytes}
+        """.trimIndent())
+        val model = RemoteModelVersions.merge(BuiltinModelCatalog.models, remote).first { it.id == CandidateModelCatalog.NGRAM }
+        assertEquals(ngram.versions.map { it.version }, model.versions.map { it.version })
+        assertEquals(ngram.versions.first().version, ModelAutoUpdater.latestVersion(model)?.version)
+    }
 }

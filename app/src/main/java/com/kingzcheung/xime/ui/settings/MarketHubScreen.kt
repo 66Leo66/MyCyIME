@@ -38,7 +38,8 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.outlined.Gesture
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
@@ -108,6 +109,13 @@ import com.kingzcheung.xime.viewmodel.SchemaMarketViewModel
 /**
  * 扩展：方案、模型、插件的统一入口，三页左右滑动。
  * 右上角按当前页进入对应的本地管理。
+ *
+ * 每页放什么按「它是什么」分，同一类只放一页（他 12-14：西班牙语词表在模型、日语在插件，找不到）：
+ * - 方案：同一种语言的另一种打法（五笔、仓颉、导入的 Rime 方案）。
+ * - 模型：要下载的数据。某种语言打字要的数据（补全词表、词库、转换引擎、手写模板）一律在「语言」一栏，
+ *   登记在 [com.kingzcheung.xime.settings.LanguagePacks]。
+ * - 插件：额外的功能（AI 改写、翻译、字幕…），有自己的按钮或界面。语言不是插件：开关语言只在「语言与方案」。
+ * LanguagePackPlacementTest 把关，放错页测试就不过。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -483,6 +491,8 @@ private fun ModelsMarketTab(
     val categories = listOf(
         null to "全部",
         ModelCategory.CANDIDATE to "候选增强",
+        // 各语言打字要下载的东西（西班牙语等补全词表、日语词库和转换引擎）都在这一栏（他 12-14：同一类只放一个地方）。
+        ModelCategory.LANGUAGE to "语言",
         ModelCategory.HANDWRITING to "手写",
         ModelCategory.ASR to "语音",
         ModelCategory.SPEAKER to "声纹",
@@ -568,7 +578,7 @@ private fun ModelsMarketTab(
                                 },
                                 versions = item.model.downloadableVersions.map { it.version },
                                 selectedVersion = uiState.selectedVersions[item.model.id]
-                                    ?: item.model.downloadableVersions.firstOrNull()?.version.orEmpty(),
+                                    ?: shownModelVersion(item),
                                 onSelectVersion = { viewModel.selectVersion(item.model.id, it) },
                                 onCardClick = { onNavigateToDetail(item.model.id) },
                                 trailing = {
@@ -858,8 +868,7 @@ private fun CategoryChips(
 /** 扩展各页里「已安装」「可安装」两段的小标题。 */
 @Composable
 internal fun MarketSectionLabel(label: String) {
-    Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp).testTag("market-section:$label"))
+    SettingsGroupTitle(label, Modifier.testTag("market-section:$label"))
 }
 
 @Composable
@@ -1339,8 +1348,7 @@ private fun ModelDetailBody(
 ) {
     val model = item.model
     val (iconContainer, iconContent) = modelCategoryColors(model.category)
-    val selectedVersion = uiState.selectedVersions[model.id]
-        ?: model.downloadableVersions.firstOrNull()?.version.orEmpty()
+    val selectedVersion = uiState.selectedVersions[model.id] ?: shownModelVersion(item)
     val selectedVersionObj = model.downloadableVersions.firstOrNull { it.version == selectedVersion }
     var confirmDelete by remember { mutableStateOf(false) }
     if (confirmDelete && item.isDownloaded) ModelDeleteDialog(
@@ -1442,7 +1450,12 @@ private fun ModelDetailBody(
 
         // 详情页以前只能下载，删除只在右上「已安装」里（11-03 截图）：装好的模型这里也能删，同插件详情的「卸载」。
         if (item.isDownloaded && item.downloadState !is ModelDownloadState.Downloading) {
-            item {
+            // 轻量版的整句模型不给删（12-14 他）：说清楚只能换档，不放删除键。
+            if (com.kingzcheung.xime.model.SentenceModelGuarantee.keepsTier(model.id)) item {
+                Text("整句模型必须留一档：可以下载别的档，下好自动替换这一档，不能删除。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("model-detail-keep"))
+            } else item {
                 OutlinedButton(
                     modifier = Modifier.testTag("model-detail-delete"),
                     onClick = { confirmDelete = true },
@@ -1647,6 +1660,7 @@ private fun modelCategoryColors(category: ModelCategory): Pair<Color, Color> {
             scheme.secondaryContainer to scheme.onSecondaryContainer
         ModelCategory.ASR, ModelCategory.SPEAKER ->
             scheme.tertiaryContainer to scheme.onTertiaryContainer
+        ModelCategory.LANGUAGE -> scheme.primaryContainer to scheme.onPrimaryContainer
         ModelCategory.OTHER ->
             scheme.surfaceContainerHighest to scheme.onSurfaceVariant
     }
@@ -1655,7 +1669,8 @@ private fun modelCategoryColors(category: ModelCategory): Pair<Color, Color> {
 private fun modelCategoryIcon(category: ModelCategory): ImageVector = when (category) {
     ModelCategory.CANDIDATE -> Icons.Default.AutoAwesome
     ModelCategory.ASR, ModelCategory.SPEAKER -> Icons.Default.GraphicEq
-    ModelCategory.HANDWRITING -> Icons.Outlined.Gesture
+    ModelCategory.HANDWRITING -> Icons.Default.Draw
+    ModelCategory.LANGUAGE -> Icons.Default.Language
     ModelCategory.OTHER -> Icons.Default.AutoAwesome
 }
 
@@ -1695,6 +1710,7 @@ internal fun modelCategoryLabel(category: ModelCategory): String = when (categor
     ModelCategory.ASR -> "语音"
     ModelCategory.HANDWRITING -> "手写"
     ModelCategory.SPEAKER -> "声纹"
+    ModelCategory.LANGUAGE -> "语言"
     ModelCategory.OTHER -> "其他"
 }
 
@@ -1867,4 +1883,14 @@ internal fun retiredPluginNote(id: String): String = when (id.substringAfterLast
     "typing_stats" -> "已内置：打字统计，可以卸载"
     "kaomoji" -> "已内置：颜文字键盘，可以卸载"
     else -> "已不再提供，可以卸载"
+}
+
+/**
+ * 模型卡片和详情页默认选中的版本：装着的那一版（#1007：选了 v10d 增强版，退出重进又显示 v10d，
+ * 因为默认总是选列表第一个）；没装或装的不在可下载列表里才选第一个（最新）。
+ */
+internal fun shownModelVersion(item: ModelItemState): String {
+    val versions = item.model.downloadableVersions
+    return item.installedVersion?.takeIf { item.isDownloaded && versions.any { v -> v.version == it } }
+        ?: versions.firstOrNull()?.version.orEmpty()
 }

@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -57,10 +58,12 @@ import kotlinx.coroutines.withContext
  */
 /**
  * 「我的图片」开着玻璃时，背景图不模糊、不变淡：用户自己选的图要看得见（用户 10-31：被模糊掉了，什么都看不到）。
- * 按键、候选栏照旧按玻璃透明；内置图片主题不变。
+ * 「iOS 渐变」同样：开着玻璃（液态玻璃会把玻璃一起打开）时三色渐变照样看得见，不按「背景不透明度」变淡
+ * （用户 11-26：彩色背景在液态玻璃上不生效——浅色默认 20% 时渐变几乎看不出来）。按键、候选栏照旧按玻璃透明；内置图片主题不变。
  */
 internal fun FrostedGlassConfig.forBackground(background: BackgroundConfig?): FrostedGlassConfig =
-    if (CustomImageTheme.isCustomImage(background)) copy(blurRadiusDp = 0f, backgroundOpacity = 1f) else this
+    if (CustomImageTheme.isCustomImage(background) || TransparentGlassTheme.isItsBackground(background))
+        copy(blurRadiusDp = 0f, backgroundOpacity = 1f) else this
 
 @Composable
 internal fun Modifier.frostedGlassBackground(
@@ -86,12 +89,15 @@ internal fun Modifier.frostedGlassBackground(
         drawImageOverlay(background, isDark, androidx.compose.ui.geometry.Size(width, height))
         return true
     }
-    val root = LocalView.current.rootView
+    val view = LocalView.current
+    val root = view.rootView
     // 「柔化顶部边缘」：只对输入法窗口里的固定键盘；弹窗另有坐标原点，不跟。
     val feather = LocalGlassTopFeather.current?.takeIf { !translucentSurface && it.windowRoot === root }
     if (!translucentSurface && shared != null && root === shared.windowRoot) {
+        val useRoot = shared.composeRoot === view
         val originState = remember { mutableStateOf(Offset.Zero) }
         var origin by originState
+        val windowLoc = remember { IntArray(2) }
         val report = shared.reportSurfaceTop
         val surfaceKey = remember { Any() }
         DisposableEffect(report, surfaceKey) { onDispose { report(surfaceKey, null) } }
@@ -117,10 +123,11 @@ internal fun Modifier.frostedGlassBackground(
             imageSlot.update(image, frame, draw)
         }
         return onGloballyPositioned {
-            origin = it.positionInWindow()
+            origin = if (useRoot) it.positionInRoot() else it.positionInWindow()
             report(surfaceKey, origin.y)
         }.then(motionRedrawIsolation(shared.motion.takeIf { imageSlot == null })).drawWithContent {
-            if (shared.opacity > 0f) drawUnderTopFeather(feather?.top?.value?.minus(origin.y), feather?.heightPx ?: 0f) {
+            val windowY = if (useRoot) view.liveWindowPosition(origin, windowLoc).y else origin.y
+            if (shared.opacity > 0f) drawUnderTopFeather(feather?.top?.value?.minus(windowY), feather?.heightPx ?: 0f) {
                 val image = shared.image?.takeIf { shared.frame.size.width > 0 && shared.frame.size.height > 0 }
                 if (image == null) drawRect(shared.fallback, alpha = shared.opacity)
                 else {
@@ -168,13 +175,15 @@ internal fun Modifier.frostedGlassBackground(
     }
 
     // 底部圆角时没有共用背景，各层自己画；柔化上沿要知道自己在窗口里的位置。
-    var featherOrigin by remember { mutableStateOf(0f) }
-    val positioned = if (feather == null) this else onGloballyPositioned { featherOrigin = it.positionInWindow().y }
+    var featherRootY by remember { mutableStateOf(0f) }
+    val featherLoc = remember { IntArray(2) }
+    val positioned = if (feather == null) this else onGloballyPositioned { featherRootY = it.positionInRoot().y }
     return positioned.onSizeChanged { targetSize = it }.drawWithContent {
         // The cached theme bitmap is opaque. Draw exactly one source with material alpha,
         // or its fallback while loading; labels and keycaps remain outside this operation.
         val opacity = normalized.backgroundOpacity
-        if (opacity > 0f) drawUnderTopFeather(feather?.top?.value?.minus(featherOrigin), feather?.heightPx ?: 0f) {
+        val featherWindowY = if (feather == null) 0f else view.liveWindowPosition(Offset(0f, featherRootY), featherLoc).y
+        if (opacity > 0f) drawUnderTopFeather(feather?.top?.value?.minus(featherWindowY), feather?.heightPx ?: 0f) {
             val image = blurredImage
             val layer = pixels.layer(IntSize(size.width.roundToInt(), size.height.roundToInt()))
             if (gif != null) { if (imageSlot == null) drawGif(size.width, size.height) }

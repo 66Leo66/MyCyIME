@@ -91,6 +91,13 @@ class EditorEnginePreparationTest {
         assertFalse(isHardwarePasteShortcut(v, ctrl = true, alt = false, meta = true, repeatCount = 0))
         assertFalse(isHardwarePasteShortcut(v, ctrl = false, alt = false, meta = false, repeatCount = 0))
         assertFalse(isHardwarePasteShortcut(android.view.KeyEvent.KEYCODE_C, ctrl = true, alt = false, meta = false, repeatCount = 0))
+        // Shift+Insert 也是实体键盘通用粘贴键；单独 Insert / Ctrl+Insert / 长按重复不算。
+        val ins = android.view.KeyEvent.KEYCODE_INSERT
+        assertTrue(isHardwarePasteShortcut(ins, ctrl = false, alt = false, meta = false, repeatCount = 0, shift = true))
+        assertFalse(isHardwarePasteShortcut(ins, ctrl = false, alt = false, meta = false, repeatCount = 0, shift = false))
+        assertFalse(isHardwarePasteShortcut(ins, ctrl = true, alt = false, meta = false, repeatCount = 0, shift = true))
+        assertFalse(isHardwarePasteShortcut(ins, ctrl = false, alt = false, meta = false, repeatCount = 1, shift = true))
+        assertFalse(isHardwarePasteShortcut(ins, ctrl = false, alt = true, meta = false, repeatCount = 0, shift = true))
     }
 
     /** 11-21：没接实体键盘时 XposedEdge 等注入的 Ctrl+C / V 交给应用，不打成字母；普通按键、接了实体键盘的照原路走。 */

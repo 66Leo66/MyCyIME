@@ -16,13 +16,72 @@ object EnglishWordRecognizer {
 
     private val model = InkSeq2SeqModel(MODEL_ID, DIR, "english")
 
-    fun isAvailable(context: Context): Boolean = model.isAvailable(context)
+    fun isAvailable(context: Context): Boolean = model.isAvailable(context) || FormulaRecognizer.isAvailable(context)
 
     fun release() = model.release()
 
-    /** 整段笔迹认成英文单词，返回 (单词, 置信度 0~1)，按置信度降序。 */
+    /** 整段笔迹认成英文单词，返回 (单词, 置信度 0~1)，按置信度降序；未装专用英文包时自动复用公式模型按纯英文词表解码。 */
     fun recognize(context: Context, strokes: List<List<Pair<Float, Float>>>): List<Pair<String, Float>> =
-        model.recognize(context, strokes, BEAM, ::allowed)
+        if (model.isAvailable(context)) model.recognize(context, strokes, BEAM, ::allowed)
+        else if (FormulaRecognizer.isAvailable(context)) FormulaRecognizer.recognizeWithAllow(context, strokes, BEAM, ::allowed)
+        else emptyList()
+
+    /**
+     * 中文手写里的中英混写兜底（如在中文键盘/输入框直接写 `spen`、`English`、`CyIME`）：
+     * 仅在中文结果明显低置信、碎裂成多段或横向扁长连笔时触发，绝不干扰正常中文汉字识别。
+     */
+    internal fun maybeRescueMixedChinese(
+        context: Context,
+        strokes: List<List<Pair<Float, Float>>>,
+        chineseSegments: List<OverlappedHandwritingRecognizer.Segment>,
+    ): List<OverlappedHandwritingRecognizer.Segment> {
+        if (strokes.isEmpty() || !isAvailable(context)) return chineseSegments
+        val allPts = strokes.flatten()
+        if (allPts.size < 2) return chineseSegments
+        val w = allPts.maxOf { it.first } - allPts.minOf { it.first }
+        val h = (allPts.maxOf { it.second } - allPts.minOf { it.second }).coerceAtLeast(1f)
+        val aspect = w / h
+        val topScores = chineseSegments.mapNotNull { it.candidates.firstOrNull()?.score }
+        val top1 = topScores.firstOrNull() ?: 0f
+        val avgScore = if (topScores.isEmpty()) 0f else topScores.average().toFloat()
+        val weakMulti = chineseSegments.size >= 3 && avgScore < 0.58f
+        val likelyLatin = weakMulti || (aspect >= 1.55f && top1 < 0.68f) || (aspect >= 1.25f && top1 < 0.42f) || chineseSegments.isEmpty()
+        if (!likelyLatin) return chineseSegments
+
+        val words = recognizeWords(context, strokes, EnglishWordSpacing().next(strokes).words)
+            .filter { (txt, _) -> txt.length >= 2 && txt.count { it in 'a'..'z' || it in 'A'..'Z' } >= 2 }
+        val best = words.firstOrNull() ?: return chineseSegments
+        return mergeMixedEnglish(strokes.size, chineseSegments, words, top1, avgScore, aspect, best.second)
+    }
+
+    internal fun mergeMixedEnglish(
+        strokeCount: Int,
+        chineseSegments: List<OverlappedHandwritingRecognizer.Segment>,
+        englishWords: List<Pair<String, Float>>,
+        chineseTop1: Float,
+        chineseAvg: Float,
+        aspect: Float,
+        englishTop1: Float,
+    ): List<OverlappedHandwritingRecognizer.Segment> {
+        if (englishWords.isEmpty()) return chineseSegments
+        val promote = englishTop1 >= 0.72f && (chineseSegments.isEmpty() || chineseTop1 < 0.38f ||
+            (chineseSegments.size >= 3 && chineseAvg < 0.52f) || (aspect >= 1.85f && chineseTop1 < 0.55f))
+        if (promote) {
+            val cnFallback = chineseSegments.mapNotNull { it.candidates.firstOrNull()?.char }.joinToString("")
+            val cands = (englishWords.take(4).map { HandwritingCandidate(it.first, it.second) } +
+                listOfNotNull(cnFallback.takeIf { it.isNotEmpty() }?.let { HandwritingCandidate(it, chineseTop1.coerceAtMost(0.4f)) }) +
+                if (chineseSegments.size == 1) chineseSegments[0].candidates.take(4) else emptyList())
+                .distinctBy { it.char }
+            return listOf(OverlappedHandwritingRecognizer.Segment(0, strokeCount, cands))
+        }
+        if (englishTop1 >= 0.58f && chineseSegments.size == 1) {
+            val seg = chineseSegments[0]
+            val merged = (seg.candidates.take(2) + HandwritingCandidate(englishWords[0].first, englishWords[0].second * 0.85f) +
+                seg.candidates.drop(2)).distinctBy { it.char }
+            return listOf(seg.copy(candidates = merged))
+        }
+        return chineseSegments
+    }
 
     /**
      * 分好词的一段笔迹（[EnglishWordSpacing]）：每个词单独认（模型是按单词训练的，整行一起认基本认不出），

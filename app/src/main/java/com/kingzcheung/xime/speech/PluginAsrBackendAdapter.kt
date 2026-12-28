@@ -36,8 +36,8 @@ class PluginAsrBackendAdapter(
     private var stateCallback: ((RecognitionState) -> Unit)? = null
     private var errorCallback: ((String) -> Unit)? = null
 
-    /** batch 插件这段的录音，留给失败时本地补识别。 */
-    private val audio = ByteArrayOutputStream()
+    /** batch 插件这段的录音（上限 10 分钟，防 OOM），留给失败时本地补识别。 */
+    private val audio = BoundedFallbackPcmBuffer()
     private var language = InputLanguage.CHINESE
     @Volatile private var stopping = false
     @Volatile private var stopFailure: String? = null
@@ -95,7 +95,7 @@ class PluginAsrBackendAdapter(
     }
 
     override fun processAudioChunk(buffer: ByteArray) {
-        if (capabilities.isBatch) synchronized(audio) { audio.write(buffer) }
+        if (capabilities.isBatch) audio.append(buffer)
         pluginBackend.processAudioChunk(buffer)
     }
 
@@ -109,7 +109,7 @@ class PluginAsrBackendAdapter(
         }
         val failure = stopFailure
         stopFailure = null
-        val pcm = synchronized(audio) { audio.toByteArray().also { audio.reset() } }
+        val pcm = audio.takeAndReset()
         if (failure == null) return
         if (recognizeLocally(pcm)) {
             onNotice("$pluginName 没识别出来（$failure），这次已改用本地模型")
@@ -128,7 +128,7 @@ class PluginAsrBackendAdapter(
             local.setCallbacks(onResult = { text = (text.orEmpty() + it) }, onPartialResult = null,
                 onStateChange = {}, onError = {})
             if (!local.initialize(language) || !local.start(language)) return false
-            pcm.asList().chunked(3200).forEach { local.processAudioChunk(it.toByteArray()) }
+            feedPcmInChunks(pcm) { local.processAudioChunk(it) }
             local.stop()
             keepsPunctuation = false
             resultCallback?.invoke(text.orEmpty())
@@ -154,7 +154,7 @@ class PluginAsrBackendAdapter(
     override fun isAvailable(): Boolean = true
 
     private fun resetAudio() {
-        synchronized(audio) { audio.reset() }
+        audio.reset()
     }
 
     private fun AsrPluginState.toRecognitionState(): RecognitionState = when (this) {

@@ -85,6 +85,10 @@ fun ClipboardView(
     onOpenSearch: (() -> Unit)? = null,
     onTranslateText: ((String) -> Unit)? = null,
     phrases: Boolean = false,
+    /** 点记录下的一小块上屏：(那一段, 原来那条记录)；null 不画小块。 */
+    onSelectPart: ((String, String) -> Unit)? = null,
+    /** 按键音与振动反馈（与主键盘、表情面板一致）。 */
+    onFeedback: (() -> Unit)? = null,
 ) {
     // Old tab 1 bookmarks now open the same pinned clipboard records.
     // 常用语（phrases = true）与剪贴板（phrases = false）直接互切时重新按各自入口初始化分组定位（#874）。
@@ -103,6 +107,8 @@ fun ClipboardView(
             onOpenSearch = onOpenSearch,
             onTranslateText = onTranslateText,
             phrases = phrases,
+            onSelectPart = onSelectPart,
+            onFeedback = onFeedback,
             modifier = modifier.padding(bottom = bottomPaddingDp.dp))
     }
 }

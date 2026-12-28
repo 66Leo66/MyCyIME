@@ -221,7 +221,7 @@ internal fun QwertySymbolEditor(onBack: () -> Unit, initialTarget: String? = nul
                 if (versionsAvailable) {
                     DropdownMenuItem(text = { Text("保存符号预设") }, enabled = loaded,
                         onClick = { menu = false; savingVersion = true })
-                    DropdownMenuItem(text = { Text("载入符号预设") }, enabled = loaded && versions.isNotEmpty(),
+                    DropdownMenuItem(text = { Text("载入符号预设") }, enabled = loaded,
                         onClick = { menu = false; choosingVersion = true })
                 }
             }
@@ -394,19 +394,35 @@ internal fun QwertySymbolEditor(onBack: () -> Unit, initialTarget: String? = nul
     }
     if (choosingVersion) AlertDialog(onDismissRequest = { choosingVersion = false }, title = { Text("载入符号预设") },
         text = {
-            Column {
-                versions.keys.forEach { name ->
-                    Row(Modifier.fillMaxWidth().testTag("symbol-version:$name"), verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, Modifier.weight(1f).clickable {
+            val builtins = remember(english, variant) { QwertySwipeSymbols.builtinPresets(english, variant) }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("内置预设", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
+                builtins.forEach { preset ->
+                    Row(Modifier.fillMaxWidth().testTag("symbol-builtin-preset:${preset.name}"),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(preset.name, Modifier.weight(1f).clickable {
                             choosingVersion = false
-                            persist(versions.getValue(name), swipes, "已载入「$name」")
+                            persist(preset.values, swipes, "已载入「${preset.name}」", preset.follows)
                         }.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge)
-                        IconButton(onClick = {
-                            runCatching { QwertySwipeSymbols.deleteVersion(context, name, english) }
-                                .onSuccess { versions = QwertySwipeSymbols.versions(context, english)
-                                    if (versions.isEmpty()) choosingVersion = false }
-                                .onFailure { message = "删除失败：${it.message}" }
-                        }) { Icon(Icons.Default.Delete, "删除「$name」") }
+                    }
+                }
+                if (versions.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("我的预设", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
+                    versions.keys.forEach { name ->
+                        Row(Modifier.fillMaxWidth().testTag("symbol-version:$name"), verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, Modifier.weight(1f).clickable {
+                                choosingVersion = false
+                                persist(versions.getValue(name), swipes, "已载入「$name」")
+                            }.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge)
+                            IconButton(onClick = {
+                                runCatching { QwertySwipeSymbols.deleteVersion(context, name, english) }
+                                    .onSuccess { versions = QwertySwipeSymbols.versions(context, english) }
+                                    .onFailure { message = "删除失败：${it.message}" }
+                            }) { Icon(Icons.Default.Delete, "删除「$name」") }
+                        }
                     }
                 }
             }
@@ -720,7 +736,8 @@ private fun SwipeTextField(binding: String, bind: (String) -> Unit) {
 }
 
 /**
- * 「自定义按键」页键盘图下面的两组（12-04 从「按键与手势」「主题与外观 › 角标与气泡」搬来，存的值不变）：
+ * 「自定义按键」页键盘图下面的两组（12-04 从「按键与手势」「主题与外观 › 角标与气泡」搬来，存的值不变；
+ * 12-14 原来两处也放回了同样的设置，同一组件同一份值）：
  * 「怎么输入」角标用什么手势输入；「键上显示」数字行、上下角标画不画、角标多淡。
  */
 @Composable

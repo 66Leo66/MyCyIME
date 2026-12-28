@@ -171,6 +171,12 @@ object TransparentGlassTheme {
     /** 早期玻璃的功能键与字母键同样不透明，靠更亮的键色分开，不再减半。 */
     internal fun isGlassFunctionKey(color: Color): Boolean = color == functionDark
 
+    private val background by lazy { create().keyboardBackground }
+
+    /** 这张背景就是「iOS 渐变」自带的三色渐变（用户改过颜色的不算）。 */
+    fun isItsBackground(config: com.kingzcheung.xime.settings.BackgroundConfig?): Boolean =
+        config != null && config.type == "gradient" && config == background
+
     fun create() = PureBlackTheme.create().copy(
         id = ID, name = "iOS 渐变",
         keyBgDark = keyDark,

@@ -39,17 +39,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DragIndicator
-import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -211,14 +206,15 @@ internal fun HardwareKeyboardToolbar(
         val density = LocalDensity.current
         val usableWidth = if (maxWidth >= 104.dp) maxWidth - 16.dp else maxWidth
         val usableHeight = if (maxHeight >= 104.dp) maxHeight - 16.dp else maxHeight
-        val expandableActionCount = listOf(
-            onTogglePunctuation != null,
-            showEmoji,
-            showClipboard,
-            onVoice != null,
-            onHandwriting != null,
-            onOpenSettings != null,
-        ).count { it }
+        // 工具按钮就是屏幕工具栏那张按钮表里的几个（名字、图标、顺序见 HardwareToolbarButtons.kt）
+        val toolButtons = hardwareToolbarButtons(mapOf(
+            HardwareToolbarButton.EMOJI to onEmoji.takeIf { showEmoji },
+            HardwareToolbarButton.CLIPBOARD to onClipboard.takeIf { showClipboard },
+            HardwareToolbarButton.VOICE to onVoice,
+            HardwareToolbarButton.HANDWRITING to onHandwriting,
+            HardwareToolbarButton.SETTINGS to onOpenSettings,
+        ))
+        val expandableActionCount = toolButtons.size + if (onTogglePunctuation != null) 1 else 0
         val collapsibleEnabled = onToggleExpanded != null
         val hasExpandableItems = expandableActionCount > 0 || (customSymbols.isNotEmpty() && !symbolsInCollapsed)
         val hasToggle = collapsibleEnabled && hasExpandableItems
@@ -302,9 +298,8 @@ internal fun HardwareKeyboardToolbar(
         val languageMenuActive = LocalSuppressCursorMove.current
         val touchSlop = LocalViewConfiguration.current.touchSlop
         val gap = with(density) { 12.dp.roundToPx() }
-        val editor = editorBounds?.takeIf {
-            (it.right - it.left) * (it.bottom - it.top) < constraints.maxWidth.toFloat() * constraints.maxHeight * 0.6f
-        } ?: cursorAnchor?.let { HardwareCursorAnchor(it.left - gap * 3, it.top, it.right + gap * 3, it.bottom) }
+        val editor = hardwareToolbarAvoidArea(editorBounds, cursorAnchor,
+            constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), gap * 3f)
         val exclusion = editor?.let { HardwareCandidateExclusion(
             (it.left - hostScreenOrigin.x).roundToInt(), (it.top - hostScreenOrigin.y).roundToInt(),
             (it.right - hostScreenOrigin.x).roundToInt(), (it.bottom - hostScreenOrigin.y).roundToInt()) }
@@ -460,22 +455,12 @@ internal fun HardwareKeyboardToolbar(
                     )
                 }
                 symbolButtons(isVertical)
-                if (showEmoji) HardwareToolbarAction(Icons.Default.EmojiEmotions, "表情", "hardware-toolbar-emoji", protectedContentColor, itemSize,
-                    onClick = { moreExpanded = false; onEmoji() })
-                if (showClipboard) HardwareToolbarAction(Icons.Default.ContentPaste, "剪贴板", "hardware-toolbar-clipboard", protectedContentColor, itemSize,
-                    onClick = { moreExpanded = false; onClipboard() })
-                onVoice?.let { voice ->
-                    val readyMark = if (!voiceActive && voiceModelReady()) voiceReadyMark(protectedContentColor, accentColor) else null
-                    HardwareToolbarAction(Icons.Default.Mic, "语音输入", "hardware-toolbar-voice", protectedContentColor, itemSize,
-                        active = voiceActive, readyMark = readyMark, onClick = { moreExpanded = false; voice() })
-                }
-                onHandwriting?.let { hand ->
-                    HardwareToolbarAction(Icons.Outlined.Gesture, "手写", "hardware-toolbar-handwriting", protectedContentColor, itemSize,
-                        onClick = { moreExpanded = false; hand() })
-                }
-                onOpenSettings?.let { openSettings ->
-                    HardwareToolbarAction(Icons.Default.Settings, "设置", "hardware-toolbar-settings", protectedContentColor, itemSize,
-                        onClick = { moreExpanded = false; openSettings() })
+                // 表情、剪贴板、语音、手写、设置：屏幕键盘工具栏同一张按钮表，名字、图标一样（12-14 查重复实现）
+                toolButtons.forEach { (item, action) ->
+                    val voice = item == HardwareToolbarButton.VOICE
+                    val readyMark = if (voice && !voiceActive && voiceModelReady()) voiceReadyMark(protectedContentColor, accentColor) else null
+                    HardwareToolbarAction(item.button.icon, item.button.label, item.tag, protectedContentColor, itemSize,
+                        active = voice && voiceActive, readyMark = readyMark, onClick = { moreExpanded = false; action() })
                 }
             }
             val handleView: @Composable () -> Unit = {
@@ -543,9 +528,12 @@ internal fun HardwareKeyboardToolbar(
                     }
                 }
                 DisposableEffect(Unit) { onDispose { candidateBoxInWindow = null } }
+                // 每打一个字候选换一批都会从下方滑上来，看着在抖（#1057）：跟「候选出现动效」走，默认关。
+                val candidateMotion = rememberKeyboardInputPreferences().candidateMotionEnabled
                 Box(Modifier.weight(1f)
                     .onGloballyPositioned { candidateBoxInWindow = it.boundsInWindow() }
-                    .testTag("hardware-docked-candidates").cySwapFadeIn(candidatesRevision)) {
+                    .testTag("hardware-docked-candidates")
+                    .then(if (candidateMotion) Modifier.cySwapFadeIn(candidatesRevision, slideDp = 8.dp) else Modifier)) {
                     if (statusText != null) HardwareToolbarStatus(statusText, protectedContentColor)
                     else if (showCandidateContent) bottomCandidateContent?.invoke()
                 }

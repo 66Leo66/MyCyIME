@@ -1139,11 +1139,13 @@ internal fun keyGapLightSource(
     DisposableEffect(field, token) { onDispose { field.remove(token) } }
     if (slideLit) LaunchedEffect(field, token) { field.press(token, currentKind) }
     if (caseAnchor) SideEffect { field.anchorCase(token) }
+    val penWrites by rememberUpdatedState(LocalPenWritesOnKeyboard.current)
     return gamepadModifier
         .onGloballyPositioned { field.place(token, it, currentPads) }
         .pointerInput(field) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (down.isConsumed || (penWrites && down.type.isPen())) return@awaitEachGesture
                 val kind = currentKind
                 field.press(token, kind)
                 if (kind == GapLightKind.RISE || kind == GapLightKind.SWEEP) {

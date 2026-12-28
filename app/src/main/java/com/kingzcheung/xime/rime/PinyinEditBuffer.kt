@@ -26,20 +26,39 @@ data class PinyinEditSession(
 /** The host and engine can use different separators for the same syllable boundary. */
 internal fun PinyinEditSession.inlineOffset(code: String): Int? {
     if (!code.startsWith(protectedText)) return null
-    val suffix = hostCode(code.drop(protectedText.length).replace(' ', '\''))
+    val suffix = hostCode(code.drop(protectedText.length).replace(' ', '\'').replace('\u00A0', '\''))
     if (suffix == text) return protectedText.length + caret
-    if (suffix.replace("'", "") != text.replace("'", ""))
-        return doublePinyinCaretMap(suffix)?.let { protectedText.length + it.displayOffset(caret) }
-    return protectedText.length + mapCodeOffset(text, suffix, caret)
+    if (sameKeySequence(suffix, text)) return protectedText.length + mapCodeOffset(text, suffix, caret)
+    return doublePinyinCaretMap(suffix)?.let { protectedText.length + it.displayOffset(caret) }
 }
 
 internal fun PinyinEditSession.editOffset(code: String, offset: Int): Int? {
     if (!code.startsWith(protectedText)) return null
-    val suffix = hostCode(code.drop(protectedText.length).replace(' ', '\''))
+    val suffix = hostCode(code.drop(protectedText.length).replace(' ', '\'').replace('\u00A0', '\''))
     val local = (offset - protectedText.length).coerceIn(0, suffix.length)
     if (suffix == text) return local
-    if (suffix.replace("'", "") == text.replace("'", "")) return mapCodeOffset(suffix, text, local)
+    if (sameKeySequence(suffix, text)) return mapCodeOffset(suffix, text, local)
     return doublePinyinCaretMap(suffix)?.rawOffset(local)
+}
+
+/** 14 键、自建合并键与九键在删改后读音字母或大小写可能变化，但仍与底层按键逐位一一对应。 */
+private fun PinyinEditSession.sameKeySequence(a: String, b: String): Boolean {
+    val la = a.replace("'", "")
+    val lb = b.replace("'", "")
+    if (la == lb) return true
+    if (la.length != lb.length) return false
+    if (isT9) {
+        return la.indices.all { i -> t9KeyOf(la[i].lowercaseChar()) == t9KeyOf(lb[i].lowercaseChar()) }
+    }
+    val profile = com.kingzcheung.xime.settings.InputProfiles.describe(schemaId)
+    val groups = if (profile.layout == com.kingzcheung.xime.settings.InputLayout.MERGED14) merged14Groups else
+        com.kingzcheung.xime.settings.CustomKeyboardLayouts.forSchema(schemaId)?.mergedGroups.orEmpty()
+    if (groups.any { it.length > 1 }) {
+        return la.indices.all { i ->
+            groupRepresentative(la[i], groups) == groupRepresentative(lb[i], groups)
+        }
+    }
+    return !PinyinEditBuffer.keepsCase(schemaId) && la.equals(lb, ignoreCase = true)
 }
 
 /** 笔画编码在输入框里可能显示成笔画（设置开着），一个笔画对一个字母，换回字母再对位置。 */
@@ -283,7 +302,6 @@ internal fun editablePreeditText(text: String, schema: String, isAscii: Boolean,
 }
 
 internal val merged14Groups = listOf("qw", "er", "ty", "ui", "op", "as", "df", "gh", "jk", "l", "zx", "cv", "bn", "m")
-internal fun merged14Representative(c: Char): Char = merged14Groups.firstOrNull { c in it }?.first() ?: c
 
 /** Only substitute a dictionary reading when every entered key is accounted for. */
 internal fun groupRepresentative(c: Char, groups: List<String>): Char = groups.firstOrNull { c.lowercaseChar() in it }?.first() ?: c
@@ -447,6 +465,21 @@ internal fun t9DoublePinyinEditBreaks(codes: String, reading: String): List<Int>
         if (separators.getOrNull(index++) != '\'') breaks += keys
     }
     return breaks
+}
+
+/**
+ * 合并键（14 键/自定义合键）计算显示编码前，核对引擎返回的 [preedit] 是否真的以已确认汉字 [prefix] 开头。
+ * 局部改词确认态（`cyime_sentence_edit`）会由 C++ 层将 [preedit] 格式化为纯拼音（不含汉字前缀），
+ * 若不校验而直接 `prefix + preedit.removePrefix(prefix)`，会把整句汉字硬贴在纯拼音前造成重复残留。
+ */
+internal fun resolveMergedPreeditPrefix(
+    preedit: String,
+    confirmed: Int,
+    prefix: String,
+): Pair<Int, String> = if (prefix.isNotEmpty() && preedit.startsWith(prefix)) {
+    confirmed to prefix
+} else {
+    0 to ""
 }
 
 /**

@@ -54,6 +54,7 @@ class LayoutFeatureMatrixTest {
     private fun traits(sample: Sample) = LayoutTraits.of(sample.layout, object : LayoutKeyProbe {
         override fun tapsLowercaseLetters(layoutId: String) = sample.tapsLowercase
         override fun hasMergedKeys(layoutId: String) = sample.merged
+        override fun slidesOutLetters(layoutId: String) = sample.merged && layoutId == customId
     })
 
     @Test fun everyLayoutKindHasASample() {

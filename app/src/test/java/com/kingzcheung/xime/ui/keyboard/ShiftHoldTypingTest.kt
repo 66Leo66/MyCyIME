@@ -158,6 +158,23 @@ class ShiftHoldTypingTest {
         assertEquals(ShiftMode.OFF, vm.shiftMode.value)
     }
 
+    @Test fun doubleTapFromOneShotUppercaseLocksAcrossLetters() {
+        show(ascii = true)
+        rule.runOnIdle { vm.setShifted(true) }
+        val shift = center("shift-key")
+        rule.onRoot().performTouchInput {
+            down(shift)
+            up()
+            advanceEventTime(60)
+            down(shift)
+            up()
+        }
+        tap('a')
+        tap('b')
+        assertEquals("AB", typed.toString())
+        assertEquals(ShiftMode.CAPS, vm.shiftMode.value)
+    }
+
     @Test fun english26() { show(ascii = true); typeCyLM() }
 
     @Test fun english26WithGlide() { show(ascii = true, prefs = KeyboardInputPreferences(glideTyping = true)); typeCyLM() }

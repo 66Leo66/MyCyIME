@@ -152,6 +152,8 @@ fun HandwritingKeyboardLayout(
 ) {
     val sideSymbols = LocalKeyboardInputPreferences.current.symbolsFor(SideSymbolTarget.HANDWRITING)
     val rowSymbols = LocalKeyboardInputPreferences.current.symbolsFor(SideSymbolTarget.HANDWRITING_ROW)
+    // 没自己设置时默认标点跟着全角/半角（SideSymbolTarget.defaults）。
+    val fullWidth = LocalKeyboardPunctuation.current?.full ?: true
     // 假名、英文字母：有公式模型包时走“边用边学”的模板比对（HandwritingTemplates），日语手写也因此可用
     val templateScript = HandwritingTemplates.Script.forLanguage(language)
         ?.takeIf { it.available(LocalContext.current) }
@@ -232,7 +234,23 @@ fun HandwritingKeyboardLayout(
             templateCount = HandwritingTemplates.count(context, script)
         } finally { importingTemplates = false }
     }
-    val useTemplates by rememberUpdatedState(templateScript != null && templateCount > 0)
+    val useTemplates by rememberUpdatedState(
+        templateScript != null && (templateCount > 0 ||
+            (templateScript == HandwritingTemplates.Script.KANA &&
+                (com.kingzcheung.xime.handwriting.CyInkJaRecognizer.isAvailable(context) ||
+                    com.kingzcheung.xime.handwriting.JapaneseVisualMatcher.hasAsset(context))) ||
+            (templateScript == HandwritingTemplates.Script.LATIN &&
+                EnglishWordRecognizer.isAvailable(context)))
+    )
+    val japaneseKeepInk by rememberUpdatedState(
+        language == InputLanguage.JAPANESE &&
+            com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseHandwritingKeepInkEnabled(context)
+    )
+    // 日语手写页内置 MOJi 同款「五十音」直出切换：手写认汉字、五十音点按直出假名。
+    var showFiftyTone by remember(language, expanded) { mutableStateOf(false) }
+    var fiftyToneKatakana by remember(context, language) {
+        mutableStateOf(com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseDirectKanaKatakana(context))
+    }
     // 公式模式下首选候选的渲染预览（LaTeX → KaTeX），板上没笔迹时不显示
     var formulaPreview by remember { mutableStateOf("") }
     // 英文：停顿后接着写的新词前补空格、一段里写了几个词时分开认（整词模型不出空格）
@@ -257,22 +275,35 @@ fun HandwritingKeyboardLayout(
                     val script = templateScript ?: return@withContext emptyList()
                     val points = strokes.map { stroke -> stroke.map { it.x to it.y } }
                     val chunk = if (script == HandwritingTemplates.Script.LATIN) wordSpacing.next(points) else null
+                    // 英文整词（含未单独装英文包时的公式模型纯英文兜底）优先直出：置信度够高时免去逐字母模板切分，速度更快且不出 1irmuLa/En9k5n 类乱码。
+                    val words = if (chunk != null && EnglishWordRecognizer.isAvailable(context)) {
+                        ensureActive()
+                        EnglishWordRecognizer.recognizeWords(context, points, chunk.words)
+                    } else emptyList()
+                    if (words.isNotEmpty() && words.first().second >= 0.55f) {
+                        val candidates = words.map { (word, score) -> HandwritingCandidate(word, score) }.distinctBy { it.char }
+                        HandwritingTemplates.rememberForLearning(context, script, null)
+                        return@withContext spaced(listOf(OverlappedHandwritingRecognizer.Segment(0, strokes.size, candidates)), chunk?.startsWord == true)
+                    }
                     val gaps = HandwritingStrokeFx.windowGaps(strokes).map { it * OverlappedHandwritingRecognizer.GAP_SPLIT_MS / pauseMs }
-                    // 字母最多 4 笔；日语有漢字，沿用中文的上限
-                    // 日语、英文习惯从左往右并排写：位置空隙也当换字信号
-                    val recognizer = if (script == HandwritingTemplates.Script.LATIN)
-                        OverlappedHandwritingRecognizer(maxSegments = SIDE_BY_SIDE_MAX_CHARS, maxStrokesPerSegment = 4, sideBySide = true, lettersApart = true)
-                        else OverlappedHandwritingRecognizer(maxSegments = SIDE_BY_SIDE_MAX_CHARS, sideBySide = true)
+                    // 字母最多 4 笔；日语单字查字模式整段不切分，日常连写走 japaneseSideBySide 剪枝+防浊点拆碎
+                    val recognizer = when {
+                        script == HandwritingTemplates.Script.LATIN ->
+                            OverlappedHandwritingRecognizer(maxSegments = SIDE_BY_SIDE_MAX_CHARS, maxStrokesPerSegment = 4, sideBySide = true, lettersApart = true)
+                        japaneseKeepInk ->
+                            OverlappedHandwritingRecognizer(maxSegments = 1)
+                        else ->
+                            OverlappedHandwritingRecognizer(maxSegments = SIDE_BY_SIDE_MAX_CHARS, japaneseSideBySide = true)
+                    }
                     val segments = recognizer.recognize(points, gaps, predictFn = { seg, k ->
                         // 接着落笔、删除或切走时这次识别已作废：下一段推理前就停，不再占着锁让下一个字排队
                         ensureActive()
                         // 模板分数 (cos+1)/2 换回余弦，乱切的段明显更低，切分才分得开
                         HandwritingTemplates.recognize(context, script, seg, k, remember = false)
                             .map { (text, score) -> HandwritingCandidate(text, (2f * score - 1f).coerceAtLeast(0.0001f)) }
-                    }).segments
-                    // 英文整词模型在时：整段笔迹一次认成单词放在前面，逐个字母切出来的结果拼成一个词排在后面（数字只有它能出）
-                    val words = if (chunk != null && EnglishWordRecognizer.isAvailable(context))
-                        EnglishWordRecognizer.recognizeWords(context, points, chunk.words) else emptyList()
+                    }).segments.let { segs ->
+                        if (japaneseKeepInk) segs.map { it.copy(replacesPending = true) } else segs
+                    }
                     if (words.isNotEmpty()) {
                         val spelled = segments.joinToString("") { it.candidates.firstOrNull()?.char.orEmpty() }
                         val candidates = (words.map { (word, score) -> HandwritingCandidate(word, score) } +
@@ -294,33 +325,56 @@ fun HandwritingKeyboardLayout(
                         // 英文（内置模型里的字母）也按并排书写切分；中文保持叠写习惯
                         val points = strokes.map { stroke -> stroke.map { it.x to it.y } }
                         val startsWord = recognitionLanguage == InputLanguage.ENGLISH && wordSpacing.next(points).startsWord
-                        val recognized = (if (recognitionLanguage == InputLanguage.CHINESE)
-                            OverlappedHandwritingRecognizer(hanWideRatio = OverlappedHandwritingRecognizer.HAN_WIDE_RATIO)
+                        val useCyInkZh = recognitionLanguage == InputLanguage.CHINESE &&
+                            com.kingzcheung.xime.handwriting.CyInkZhRecognizer.isAvailable(context)
+                        val recognized = if (useCyInkZh) {
+                            com.kingzcheung.xime.handwriting.CyInkZhRecognizer.recognizeUnified(
+                                context = context,
+                                strokes = points,
+                                topK = 10,
+                                filter = { cands ->
+                                    com.kingzcheung.xime.settings.CharacterSwitchLists.withoutHidden(context, cands) { it.char }
+                                },
+                                checkActive = { ensureActive() },
+                            )
+                        } else {
+                            (if (recognitionLanguage == InputLanguage.CHINESE)
+                                OverlappedHandwritingRecognizer(hanWideRatio = OverlappedHandwritingRecognizer.HAN_WIDE_RATIO)
                             else OverlappedHandwritingRecognizer(maxSegments = SIDE_BY_SIDE_MAX_CHARS, sideBySide = true,
                                 maxStrokesPerSegment = if (recognitionLanguage == InputLanguage.ENGLISH) 4
                                     else OverlappedHandwritingRecognizer.DEFAULT_MAX_STROKES_PER_SEGMENT,
                                 lettersApart = recognitionLanguage == InputLanguage.ENGLISH,
                                 letterCost = OverlappedHandwritingRecognizer.MODEL_LETTER_COST)).recognize(
-                            points, gaps,
-                            // 作废的识别在下一段推理前就停（见上），不会跑完整个切分再放锁
-                            predictFn = { seg, topK ->
-                                ensureActive()
-                                val candidates = HandwritingEngine.predict(seg, topK, recognitionLanguage)
-                                // 中文：日文汉字、韩文汉字、粤语字按各自的开关（默认关时不出，11-20）
-                                if (recognitionLanguage == InputLanguage.CHINESE)
-                                    com.kingzcheung.xime.settings.CharacterSwitchLists.withoutHidden(context, candidates) { it.char }
-                                else candidates
-                            },
-                        ).segments
-                        val withParts = if (recognitionLanguage == InputLanguage.CHINESE)
-                            com.kingzcheung.xime.handwriting.HandwritingJoin.join(previous, points,
-                                com.kingzcheung.xime.handwriting.HandwritingParts.suggest(context, recognized),
+                                points, gaps,
+                                // 作废的识别在下一段推理前就停（见上），不会跑完整个切分再放锁
+                                predictFn = { seg, topK ->
+                                    ensureActive()
+                                    val candidates = HandwritingEngine.predict(seg, topK, recognitionLanguage)
+                                    // 中文：日文汉字、韩文汉字、粤语字按各自的开关（默认关时不出，11-20）
+                                    if (recognitionLanguage == InputLanguage.CHINESE)
+                                        com.kingzcheung.xime.settings.CharacterSwitchLists.withoutHidden(context, candidates) { it.char }
+                                    else candidates
+                                },
+                            ).segments
+                        }
+                        val withParts = if (recognitionLanguage == InputLanguage.CHINESE) {
+                            val rescued = EnglishWordRecognizer.maybeRescueMixedChinese(context, points, recognized)
+                            val firstText = rescued.firstOrNull()?.candidates?.firstOrNull()?.char.orEmpty()
+                            val isSingleHan = firstText.length == 1 &&
+                                com.kingzcheung.xime.handwriting.HandwritingCandidatePolicy.isHanCharacter(firstText)
+                            val joinTail = if (useCyInkZh && !isSingleHan) null else if (!isSingleHan) null else previous
+                            com.kingzcheung.xime.handwriting.HandwritingJoin.join(joinTail, points,
+                                com.kingzcheung.xime.handwriting.HandwritingParts.suggest(context, rescued),
                                 OverlappedHandwritingRecognizer.DEFAULT_MAX_STROKES_PER_SEGMENT) { ink ->
                                 ensureActive()
-                                com.kingzcheung.xime.settings.CharacterSwitchLists.withoutHidden(context,
-                                    HandwritingEngine.predict(ink, 8, recognitionLanguage)) { it.char }
+                                val merged = if (useCyInkZh) {
+                                    com.kingzcheung.xime.handwriting.CyInkZhRecognizer.recognizeSingle(context, ink, 8)
+                                } else {
+                                    HandwritingEngine.predict(ink, 8, recognitionLanguage)
+                                }
+                                com.kingzcheung.xime.settings.CharacterSwitchLists.withoutHidden(context, merged) { it.char }
                             }
-                        else recognized
+                        } else recognized
                         spaced(withParts, startsWord)
                     }
                 }
@@ -332,9 +386,10 @@ fun HandwritingKeyboardLayout(
             newCharacter?.invoke()
         },
             // 按键（空格、回车、标点…）在本段笔迹认完之后才执行：从这里起下一段不再补空格
-            onRecognition = { result?.invoke(it) }, onKey = { wordSpacing.reset(); keyAction(it) }, keepInk = { formulaActive },
-            // 边写边识别只给中文、日语：英文要按停顿分词（有状态），公式整段重认，都不能提前认
-            recognizeEarly = { recognizeWhileWriting && !formulaActive &&
+            onRecognition = { result?.invoke(it) }, onKey = { wordSpacing.reset(); keyAction(it) },
+            keepInk = { formulaActive || japaneseKeepInk },
+            // 边写边识别只给中文、日语；日语单字查字模式默认边写边出候选（类似 MOJi 手写）
+            recognizeEarly = { (recognizeWhileWriting || japaneseKeepInk) && !formulaActive &&
                 (recognitionLanguage == InputLanguage.CHINESE || recognitionLanguage == InputLanguage.JAPANESE) },
             onPreview = { preview?.invoke(it) },
             guard = HandwritingTouchGuard { android.os.SystemClock.uptimeMillis() })
@@ -342,7 +397,16 @@ fun HandwritingKeyboardLayout(
     val modelDownloaded by remember {
         ModelManager.downloadStates.map { it["ochwpro"] is ModelDownloadState.Complete }.distinctUntilChanged()
     }.collectAsState(ModelManager.downloadStates.value["ochwpro"] is ModelDownloadState.Complete)
-    LaunchedEffect(modelDownloaded, language) { withContext(Dispatchers.IO) { HandwritingEngine.initialize(context, recognitionLanguage) } }
+    LaunchedEffect(modelDownloaded, language) {
+        withContext(Dispatchers.IO) {
+            if (recognitionLanguage == InputLanguage.CHINESE &&
+                com.kingzcheung.xime.handwriting.CyInkZhRecognizer.isAvailable(context)
+            ) {
+                com.kingzcheung.xime.handwriting.CyInkZhRecognizer.ensureLoaded(context)
+            }
+            HandwritingEngine.initialize(context, recognitionLanguage)
+        }
+    }
     LaunchedEffect(clearSignal, session) { session.clear() }
     DisposableEffect(session) { onDispose { session.clear() } }
 
@@ -384,24 +448,89 @@ fun HandwritingKeyboardLayout(
                 .padding(top = previewBand.top, start = 16.dp, end = previewBand.end).height(previewBand.height)
                 .testTag("handwriting-formula-preview"), contentAlignment = Alignment.Center) {
                 if (session.hasInk && formulaPreview.isNotEmpty())
-                    com.kingzcheung.xime.ui.settings.KatexView(formulaPreview, Modifier.fillMaxSize(), color = keyTextColor.copy(alpha = 0.7f))
+                    com.kingzcheung.xime.ui.settings.KatexView(formulaPreview, Modifier.fillMaxSize(), color = keyTextColor.copy(alpha = 0.45f))
                 else Text("写完停笔，这里显示公式预览", color = keyTextColor.copy(alpha = 0.4f), fontSize = 12.sp)
             }
+            if (language == InputLanguage.JAPANESE && !expanded && showFiftyTone) {
+                JapaneseFiftyTonePanel(
+                    katakana = fiftyToneKatakana,
+                    onToggleKatakana = { fiftyToneKatakana = !fiftyToneKatakana },
+                    onSwitchToHandwriting = { showFiftyTone = false },
+                    onCommitKana = { kana ->
+                        feedback?.invoke(kana)
+                        keyAction(kana)
+                    },
+                    keyBackgroundColor = keyBackgroundColor,
+                    keyTextColor = keyTextColor,
+                    specialKeyBackgroundColor = specialKeyBackgroundColor,
+                    specialKeyTextColor = specialKeyTextColor,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+            var eraserPos by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+            val strokeHalo = expanded || panelBackgroundColor.alpha < 0.95f
             Canvas(Modifier.fillMaxSize().clipToBounds().testTag("handwriting-canvas")
                 .semantics { contentDescription = "手写区域"; stateDescription = session.phase.description }
                 .handwritingInk(session, stylusPresence, eraserRadiusPx,
                     onErased = { if (!penSounds.active) feedback?.invoke("handwriting_erase") },
                     onPenMotion = { erasing, speed -> penSounds.onMotion(erasing, speed, penSoundFullSpeed) },
-                    onPenLifted = { penSounds.stop() })) {
-                renderStrokes(session.strokes + listOfNotNull(session.currentStroke.takeIf { it.isNotEmpty() }), emptyList(), inkColor, transparentPaper = expanded, penColor = penInkColor)
+                    onPenLifted = { penSounds.stop() },
+                    onEraserPosition = { eraserPos = it })) {
+                renderStrokes(session.strokes + listOfNotNull(session.currentStroke.takeIf { it.isNotEmpty() }), emptyList(), inkColor, transparentPaper = strokeHalo, penColor = penInkColor)
+                eraserPos?.let { pos ->
+                    drawCircle(color = penInkColor.copy(alpha = 0.16f), radius = eraserRadiusPx, center = pos)
+                    drawCircle(
+                        color = penInkColor.copy(alpha = 0.85f),
+                        radius = eraserRadiusPx,
+                        center = pos,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.75.dp.toPx()),
+                    )
+                }
             }
             // 正在写的语言平时写在空格键上，和其他键盘一样（用户 11-03，#107：胶囊挡住画板和公式预览）。
             // 画板上只在正在准备、假名模板没读到这种要人知道的时候才浮出提示。
-            val hintPreparing = templateScript != null && importingTemplates
+            val hintPreparing = templateScript != null && importingTemplates && !useTemplates
             val hintMissingKana = templateScript == HandwritingTemplates.Script.KANA && !useTemplates
             if (hintPreparing || hintMissingKana) HandwritingLanguageHint(handwritingLanguageHint(language, useTemplates,
                     preparing = hintPreparing, missingKana = hintMissingKana),
                 specialKeyBackgroundColor, specialKeyTextColor, Modifier.align(Alignment.TopStart))
+            // 日语半屏手写右上角提供「五十音」直出切换（MOJi 辞書同款交互，不占用中文/英文画板）。
+            if (language == InputLanguage.JAPANESE && !expanded) {
+                Surface(
+                    onClick = {
+                        session.clear()
+                        keyAction("clear_composition")
+                        showFiftyTone = true
+                    },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).testTag("handwriting-ja-fifty-tone-toggle"),
+                    shape = RoundedCornerShape(50),
+                    color = specialKeyBackgroundColor.copy(alpha = 0.92f),
+                    contentColor = specialKeyTextColor,
+                ) {
+                    Text("五十音", fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                }
+            }
+            // 日语手写有笔迹时在画板底部左右角落显示「清空」与「撤回一笔」（MOJi 手写同款便捷纠错）。
+            if (language == InputLanguage.JAPANESE && session.hasInk && !formulaActive) {
+                Surface(
+                    onClick = { press("clear_all") },
+                    modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).testTag("handwriting-ja-clear"),
+                    shape = RoundedCornerShape(50),
+                    color = specialKeyBackgroundColor.copy(alpha = 0.9f),
+                    contentColor = specialKeyTextColor,
+                ) {
+                    Text("清空", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp))
+                }
+                Surface(
+                    onClick = { press("undo_clear") },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).testTag("handwriting-ja-undo"),
+                    shape = RoundedCornerShape(50),
+                    color = specialKeyBackgroundColor.copy(alpha = 0.9f),
+                    contentColor = specialKeyTextColor,
+                ) {
+                    Text("↩ 撤回", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp))
+                }
+            }
             // 公式开关是浮在画板右上角的实心小按钮，不用对钩：开启时强调色填满、文字在黑白里取反差大的；
             // 关闭时用主题功能键的底色（强制不透明）和文字色，不加描边。
             if (formulaShown) Surface(
@@ -429,10 +558,11 @@ fun HandwritingKeyboardLayout(
             ) {
                 Text("公式", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             }
+            }
                 }
                 if (!expanded) Column(Modifier.width(functionKeyWidth).fillMaxHeight().testTag("handwriting-side-keys")) {
                     // 「按键符号」的手写侧栏，三格。
-                    (listOf("delete") + SideSymbolTarget.HANDWRITING.resolve(sideSymbols)).forEach { action ->
+                    (listOf("delete") + SideSymbolTarget.HANDWRITING.resolve(sideSymbols, fullWidth)).forEach { action ->
                         HandwritingFunctionKey(action, { press(action) },
                             if (action == "delete") specialKeyBackgroundColor else keyBackgroundColor,
                             if (action == "delete") specialKeyTextColor else keyTextColor,
@@ -471,7 +601,7 @@ fun HandwritingKeyboardLayout(
             if (expanded) {
                 Row(Modifier.fillMaxWidth().height(footerHeight).background(functionRowBackground)
                     .testTag("handwriting-symbol-row")) {
-                    SideSymbolTarget.HANDWRITING_ROW.resolve(rowSymbols).forEach { action ->
+                    SideSymbolTarget.HANDWRITING_ROW.resolve(rowSymbols, fullWidth).forEach { action ->
                         HandwritingFunctionKey(action, { press(action) }, keyBackgroundColor, keyTextColor,
                             Modifier.weight(1f).fillMaxHeight())
                     }

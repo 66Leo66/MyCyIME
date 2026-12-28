@@ -94,25 +94,41 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.kingzcheung.xime.platform.AndroidPlatform
 
+/**
+ * 按住滑动时手指指着哪种语言：只有手指在列表里才算指着，滑出列表（上下左右哪边都一样）就什么都不指。
+ * 12-14（他说工具栏列表「下滑了之后我松手…不能取消…滑到别的地方也没法取消」，语言键同一个规矩）：
+ * 原来进过列表以后横着滑出去留着上一行、竖着滑出去算第一/最后一行，松手就换了语言，没法反悔，撤掉。
+ * 列表长要往下翻：手指停在列表上下边以内那一条（20dp）就会自己滚，见 LanguageKeyButton。
+ */
 internal fun languageMenuSelection(
     schemas: List<SchemaInfo>,
     pointer: Offset,
     viewport: Rect,
     scrollOffset: Int,
     rowHeight: Float,
-    previousSelection: String? = null,
 ): String? {
     if (schemas.isEmpty() || rowHeight <= 0f || !rowHeight.isFinite() ||
         viewport.width <= 0f || viewport.height <= 0f ||
         !pointer.x.isFinite() || !pointer.y.isFinite()) return null
-    val previous = previousSelection?.takeIf { id -> schemas.any { it.schemaId == id } }
-    // 尚未进入菜单时，原地松手仍只是关闭菜单。选中过后越界不能退回当前语言。
-    if (!viewport.contains(pointer) && previous == null) return null
-    if (pointer.x < viewport.left || pointer.x >= viewport.right) return previous
-    val y = pointer.y.coerceIn(viewport.top, Math.nextDown(viewport.bottom))
-    val index = ((y - viewport.top + scrollOffset.coerceAtLeast(0)) / rowHeight).toInt()
+    if (!viewport.contains(pointer)) return null
+    val index = ((pointer.y - viewport.top + scrollOffset.coerceAtLeast(0)) / rowHeight).toInt()
         .coerceIn(0, schemas.lastIndex)
     return schemas[index].schemaId
+}
+
+/** 按住语言键弹出列表后松手怎么办。 */
+internal sealed interface LanguageMenuRelease {
+    data class Choose(val schemaId: String) : LanguageMenuRelease
+    /** 还没滑进过列表就松手：菜单留着，再点一项（用户 10-24 定）。点菜单外、按返回都能关。 */
+    data object KeepOpen : LanguageMenuRelease
+    /** 进过列表又滑出去松手：什么都不换，菜单关掉（12-14）。 */
+    data object Cancel : LanguageMenuRelease
+}
+
+internal fun languageMenuRelease(selected: String?, entered: Boolean): LanguageMenuRelease = when {
+    selected != null -> LanguageMenuRelease.Choose(selected)
+    entered -> LanguageMenuRelease.Cancel
+    else -> LanguageMenuRelease.KeepOpen
 }
 
 /** 统一语言键：点按切换英文、长按选语言；不接受方案定义的文字预览和滑动菜单。 */
@@ -204,7 +220,9 @@ fun LanguageKeyButton(
         }
         while (menuOpen) {
             if (scroll.scrollBy(delta) == 0f) break
-            selectedId = languageMenuSelection(menuSchemas, pointer, viewport, scroll.value, rowHeight, selectedId)
+            selectedId = languageMenuSelection(menuSchemas, pointer, viewport, scroll.value, rowHeight)
+            // 滑出列表了：不再滚，松手是取消。
+            if (selectedId == null) break
             delay(30L)
         }
     }
@@ -225,17 +243,29 @@ fun LanguageKeyButton(
         switchSchema?.invoke(id)
     }
     // 常驻菜单时键盘被收起，下次弹出不再残留上次的菜单。
+    // 返回键先收起菜单（12-14）：弹窗不抢焦点，返回键只到输入法服务，服务看 KeyboardPopupBack。
+    // 按住时按返回：这次按压剩下的事件吃掉，松手不换语言、也不算点了语言键。
+    val backDismissed = remember { booleanArrayOf(false) }
     DisposableEffect(view, menuOpen) {
         if (!menuOpen) return@DisposableEffect onDispose { }
         val stop = watchWindowHidden(view) { closeMenu() }
-        onDispose { stop() }
+        val unregisterBack = KeyboardPopupBack.register {
+            backDismissed[0] = true
+            closeMenu()
+        }
+        onDispose {
+            stop()
+            unregisterBack()
+        }
     }
     val keyboardPanel = panelBounds.takeIf { it.width > 0f && it.height > 0f } ?: fallbackBounds
     // 弹窗盖住整块面板；菜单长出键盘时弹窗跟着往上伸到菜单顶。
     val menuPanel = if (menuGeometry.bounds.top < keyboardPanel.top)
         keyboardPanel.copy(top = menuGeometry.bounds.top) else keyboardPanel
     val glass = LocalKeyboardInputPreferences.current.frostedGlass
-    val blurBehind = glass.enabled && glass.normalized().blurRadiusDp >= 1f && rememberLanguageMenuBlurAvailable()
+    // 记忆型调用不放在 && 后面（条件为假时跳过会让后面的 remember 槽位错位，见 XimeInputMethodService fillBlankAreas）。
+    val menuBlurAvailable = rememberLanguageMenuBlurAvailable()
+    val blurBehind = glass.enabled && glass.normalized().blurRadiusDp >= 1f && menuBlurAvailable
     // 玻璃下菜单和面板一样透出后面：菜单区域先叠一层实时模糊（盖在按键上面），再画半透明主题色。
     // 必须先于下面的 Popup 加入窗口，同类子窗口按加入顺序叠放。
     if (menuOpen && blurBehind) {
@@ -272,6 +302,9 @@ fun LanguageKeyButton(
                     var chosenId: String? = null
                     var keepOpen = false
                     var pickerShown = false
+                    // 这次按住进过列表没有（指着过某一行）：进过再滑出去松手是取消，没进过松手是菜单留着。
+                    var entered = false
+                    backDismissed[0] = false
                     // 按在语言键上就不让键盘的滑动移光标接手，菜单弹出前后都一样。
                     suppressCursorMove.value = true
                     val menuJob = if (imePicker) scope.launch {
@@ -299,18 +332,21 @@ fun LanguageKeyButton(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (change.isConsumed) break
-                            if (pickerShown) {
-                                // 选择框已弹出：吃掉这次按压剩下的事件，松手不再算一次点按（不切语言）。
+                            if (pickerShown || backDismissed[0]) {
+                                // 选择框已弹出 / 按返回收了菜单：吃掉这次按压剩下的事件，松手不再算一次点按（不切语言）。
                                 change.consume()
                                 if (!change.pressed) break
                             } else if (menuOpen) {
                                 change.consume()
                                 pointer = keyScreenPosition + change.position
-                                selectedId = languageMenuSelection(menuSchemas, pointer, viewport, scroll.value, currentRowHeight, selectedId)
+                                selectedId = languageMenuSelection(menuSchemas, pointer, viewport, scroll.value, currentRowHeight)
+                                if (selectedId != null) entered = true
                                 if (!change.pressed) {
-                                    chosenId = selectedId
-                                    // 菜单弹出后还没滑进列表就松手：菜单留着，再点一项选择（用户 10-24 定）。
-                                    keepOpen = chosenId == null
+                                    when (val release = languageMenuRelease(selectedId, entered)) {
+                                        is LanguageMenuRelease.Choose -> chosenId = release.schemaId
+                                        LanguageMenuRelease.KeepOpen -> keepOpen = true
+                                        LanguageMenuRelease.Cancel -> Unit
+                                    }
                                     break
                                 }
                             } else {

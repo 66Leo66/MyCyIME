@@ -333,4 +333,68 @@ class OverlappedHandwritingRecognizerTest {
         recognizer.recognize(strokesOf(3), predictFn = fake)
         assertTrue(calls > before)
     }
+
+    @Test
+    fun `日语单字だ带浊点停顿不被劈成アニい`() {
+        // 模拟 S Pen 写单字「だ」：左一丿(0..1)、右こ(2..3)、右上浊点゛(4..5，写前短停 320ms)
+        val da = listOf(
+            listOf(10f to 25f, 45f to 25f),
+            listOf(28f to 5f, 18f to 95f),
+            listOf(55f to 42f, 92f to 42f),
+            listOf(55f to 78f, 95f to 78f),
+            listOf(82f to 10f, 88f to 24f),
+            listOf(96f to 10f, 102f to 24f),
+        )
+        val gaps = listOf(0L, 90L, 120L, 90L, 320L, 80L)
+        val recognizer = OverlappedHandwritingRecognizer(maxSegments = 12, japaneseSideBySide = true)
+        val result = recognizer.recognize(da, gaps) { seg, _ ->
+            when {
+                seg.size == 6 -> cand("だ", 0.85f)
+                seg.size == 2 && seg[0][0].first < 40f -> cand("ア", 0.94f)
+                seg.size == 2 && seg[0][0].second > 30f -> cand("ニ", 0.93f)
+                seg.size == 2 -> cand("い", 0.90f)
+                else -> cand("一", 0.30f)
+            }
+        }
+        assertEquals(1, result.segments.size)
+        assertEquals("だ", result.segments.single().candidates.first().char)
+    }
+
+    @Test
+    fun `日语四字连写あなたは剪枝防卡顿且正确四分`() {
+        // 4 个假名水平排列（高 100，每字宽 80，字间空隙 25 >= 0.14*100）：あ(3) な(4) た(4) は(3) = 14 笔
+        fun boxStrokes(x0: Float, count: Int): List<List<Pair<Float, Float>>> =
+            (0 until count).map { idx ->
+                val sx = x0 + idx * (60f / count)
+                listOf(sx to 10f, (sx + 20f) to 95f)
+            }
+        val anatawa = boxStrokes(0f, 3) + boxStrokes(105f, 4) + boxStrokes(210f, 4) + boxStrokes(315f, 3)
+        var calls = 0
+        val recognizer = OverlappedHandwritingRecognizer(maxSegments = 12, japaneseSideBySide = true)
+        val result = recognizer.recognize(anatawa) { seg, _ ->
+            calls++
+            val minX = seg.minOf { s -> s.minOf { it.first } }
+            val maxX = seg.maxOf { s -> s.maxOf { it.first } }
+            when {
+                seg.size == 3 && minX >= -1f && maxX <= 85f -> cand("あ", 0.90f)
+                seg.size == 4 && minX >= 100f && maxX <= 190f -> cand("な", 0.88f)
+                seg.size == 4 && minX >= 205f && maxX <= 295f -> cand("た", 0.89f)
+                seg.size == 3 && minX >= 310f && maxX <= 400f -> cand("は", 0.91f)
+                else -> cand("ノ", 0.45f)
+            }
+        }
+        assertEquals(listOf("あ", "な", "た", "は"), result.segments.map { it.candidates.first().char })
+        assertTrue("14 笔剪枝后推理应远小于暴力 105 次，实际 $calls 次", calls <= 45)
+    }
+
+    @Test
+    fun `日语平假名连写将形近二纠回こ形成これは`() {
+        val segs = mutableListOf(
+            OverlappedHandwritingRecognizer.Segment(0, 2, listOf(HandwritingCandidate("二", 0.58f), HandwritingCandidate("こ", 0.44f))),
+            OverlappedHandwritingRecognizer.Segment(2, 2, listOf(HandwritingCandidate("れ", 0.88f))),
+            OverlappedHandwritingRecognizer.Segment(4, 3, listOf(HandwritingCandidate("は", 0.91f))),
+        )
+        OverlappedHandwritingRecognizer.refineJapaneseKanaCoherence(segs)
+        assertEquals(listOf("こ", "れ", "は"), segs.map { it.candidates.first().char })
+    }
 }

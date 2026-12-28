@@ -34,8 +34,8 @@ object ImportManager {
             val message: String = if (success) "导入成功" else "导入失败",
         ) : ImportResult()
 
-        /** 插件（.xipk）安装结果。 */
-        data class Plugin(val pluginInfo: PluginInfo?) : ImportResult()
+        /** 插件（.xipk）安装结果。[startedDisabled]：从别的应用分享进来，装好先关着，要用户到插件页打开（#1036）。 */
+        data class Plugin(val pluginInfo: PluginInfo?, val startedDisabled: Boolean = false) : ImportResult()
 
         data class Failed(val reason: String) : ImportResult()
         data class Unsupported(val fileName: String) : ImportResult()
@@ -45,13 +45,17 @@ object ImportManager {
     fun isPluginFile(name: String): Boolean =
         name.endsWith(".xipk", ignoreCase = true)
 
-    /** 从 URI 导入（文件选择器、分享等）。按文件名自动路由；方案、词库装好后自动应用（#340），不用再点「应用方案更改」。 */
-    suspend fun import(context: Context, uri: Uri): ImportResult = route(context, uri).also { result ->
+    /**
+     * 从 URI 导入（文件选择器、分享等）。按文件名自动路由；方案、词库装好后自动应用（#340），不用再点「应用方案更改」。
+     * [fromOtherApp]：别的应用分享进来的（MainActivity 分享入口）。插件包装好先关着、正在运行的旧版也停掉，
+     * 不在用户没看过的情况下跑别人给的脚本（#1036）；应用内「安装插件」是用户自己选的，照旧。
+     */
+    suspend fun import(context: Context, uri: Uri, fromOtherApp: Boolean = false): ImportResult = route(context, uri, fromOtherApp).also { result ->
         if (result is ImportResult.Content && result.success && result.installedDirect)
             com.kingzcheung.xime.rime.SchemaChangeApplier.request(context)
     }
 
-    private suspend fun route(context: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+    private suspend fun route(context: Context, uri: Uri, fromOtherApp: Boolean): ImportResult = withContext(Dispatchers.IO) {
         val displayName = queryDisplayName(context, uri)
             ?: return@withContext ImportResult.Failed("无法识别文件名")
         val name = SchemaManager.sanitizeDisplayName(displayName)
@@ -63,11 +67,16 @@ object ImportManager {
         }
 
         if (isPluginFile(name)) {
-            when (val r = PluginManager.installerManager.installPluginFromUri(uri)) {
+            when (val r = PluginManager.installerManager.installPluginFromUri(uri, startDisabled = fromOtherApp)) {
                 is InstallerManager.InstallResult.Success -> {
-                    // 覆盖安装：正在运行的旧版立刻换成新版
-                    PluginManager.reloadIfRunning(r.pluginInfo.id)
-                    ImportResult.Plugin(r.pluginInfo)
+                    if (fromOtherApp) {
+                        // 关掉并卸下正在运行的旧实例：新装的代码等用户打开开关才跑。
+                        PluginManager.setPluginEnabled(r.pluginInfo.id, false)
+                    } else {
+                        // 覆盖安装：正在运行的旧版立刻换成新版
+                        PluginManager.reloadIfRunning(r.pluginInfo.id)
+                    }
+                    ImportResult.Plugin(r.pluginInfo, startedDisabled = fromOtherApp)
                 }
                 is InstallerManager.InstallResult.Failure -> ImportResult.Failed(r.reason)
             }
@@ -105,13 +114,24 @@ object ImportManager {
                     append("「$title」只含配套文件，没有可启用的 .schema.yaml 方案")
                 else append("已安装「$title」，正在应用，稍等就能在键盘上用")
                 if (install.parseFailures.isNotEmpty()) append("\n" + install.parseFailures.joinToString("\n"))
+                if (install.notes.isNotEmpty()) append("\n" + install.notes.joinToString("\n"))
                 append(RimeDependencyResolver.missingFilesNote(install.unresolvedDeps))
                 if (install.keptExistingFiles.isNotEmpty())
                     append("\n保留了已有的 " + install.keptExistingFiles.joinToString("、") + "，没有覆盖，要换请单独导入这个文件")
             })
-            install.conflicts.isNotEmpty() -> ImportResult.Content(true, installedDirect = false,
-                pendingPackageId = packageId, pendingName = title,
-                message = "「$title」里有和已装方案同名的文件，确认后再安装")
+            install.conflicts.isNotEmpty() -> {
+                val hasUserConfigConflict = install.conflicts.any {
+                    SchemaManifestManager.isImportableUserConfig(it.fileName)
+                }
+                ImportResult.Content(
+                    true,
+                    installedDirect = false,
+                    pendingPackageId = packageId,
+                    pendingName = title,
+                    message = if (hasUserConfigConflict) "「$title」会覆盖已有个人配置或同名文件，确认后再安装"
+                    else "「$title」里有和已装方案同名的文件，确认后再安装",
+                )
+            }
             else -> {
                 runCatching { SchemaManager.getMarketDir(context, packageId).deleteRecursively() }
                 ImportResult.Content(false, installedDirect = false,

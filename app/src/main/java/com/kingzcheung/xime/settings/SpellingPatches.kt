@@ -166,7 +166,9 @@ object SpellingPatches {
 
     enum class AuxCode(val id: String, val title: String, val schemaId: String, val example: String) {
         ZRM("zrm", "自然码辅助码", "cyime_aux_zrm", "取字头、字尾两个部件读音的声母，如“好”（女子）是 nz"),
-        FLYPY("flypy", "小鹤形码", "cyime_aux_flypy", "小鹤音形的形码，如“好”是 nz、“我”是 pd");
+        FLYPY("flypy", "小鹤形码", "cyime_aux_flypy", "小鹤音形的形码，如“好”是 nz、“我”是 pd"),
+        SHOUYOU("shouyou", "首右辅助码 2.0", "cyime_aux_shouyou", "“你”是 rp，“好”是 nv"),
+        SHOUYOU_PLUS("shouyou_plus", "首右 Plus 辅助码", "cyime_aux_shouyou_plus", "“你”是 rg，“好”是 nz");
 
         companion object {
             fun of(id: String?): AuxCode? = entries.firstOrNull { it.id == id }
@@ -311,7 +313,8 @@ object SpellingPatches {
         }
         for (id in doublePinyinK14Schemas(context) + doublePinyinLayoutVariants(rimeDir)) {
             changed = write(rimeDir, id) { schema ->
-                listOf(doublePinyinPart(schema, doublePinyinFuzzy, abbreviation, id) ?: return@write null)
+                listOf(doublePinyinPart(schema, doublePinyinFuzzy, abbreviation, id) ?: return@write null,
+                    Part(LEAD_BIAS, leadLines(schema, lead)))
             } || changed
         }
         // 笔画：开着（默认）时编码换成 一丨丿丶乛；关掉时什么都不写，方案自己显示 h s p n z。
@@ -372,11 +375,22 @@ object SpellingPatches {
     }
 
     /**
-     * 邻键纠错的强度（[TypoStrength.Lead]）：和出厂方案里的一样（默认档）时不写、不读方案文件；方案里没有这个键的
-     * （14 键等不纠错的方案）不写。
+     * 邻键纠错的强度（[TypoStrength.Lead]）：和出厂方案里的一样（默认档）时不写、不读方案文件。
+     * 方案里写了 correction_lead_bias 的（26 键全拼）写这一档的值；没写这个键、但有纠错门槛 slip/tail_correction_margin 的
+     * （14 键全拼、14 键双拼：引擎同样把 bias 加在这两道门槛上）写和默认档的差，默认档就是方案原样。
+     * 12-14 审计：以前没这个键就不写，滑条在 14 键上拖到哪一档都没用。两种都没有的方案（不纠错）不写。
      */
-    internal fun leadLines(schema: () -> String, lead: TypoStrength.Lead): List<String> =
-        if (lead == TypoStrength.LEAD_DEFAULT || !hasKey(schema(), LEAD_BIAS)) emptyList() else listOf("\"$LEAD_BIAS\": ${lead.bias}")
+    internal fun leadLines(schema: () -> String, lead: TypoStrength.Lead): List<String> {
+        if (lead == TypoStrength.LEAD_DEFAULT) return emptyList()
+        val text = schema()
+        val bias = when {
+            hasKey(text, LEAD_BIAS) -> lead.bias
+            hasKey(text, SLIP_MARGIN) || hasKey(text, TAIL_MARGIN) ->
+                Math.round((lead.bias - TypoStrength.LEAD_DEFAULT.bias) * 100) / 100.0
+            else -> return emptyList()
+        }
+        return listOf("\"$LEAD_BIAS\": $bias")
+    }
 
     /** 九键停一下后数字纠错的门槛（[TypoStrength.Digit]），规则同 [leadLines]。 */
     internal fun digitLines(schema: () -> String, digit: TypoStrength.Digit): List<String> =
@@ -393,6 +407,8 @@ object SpellingPatches {
         Regex("(?m)^\\s*" + Regex.escape(key.substringAfterLast('/')) + ":[ \\t]*\\S").containsMatchIn(schema)
 
     private const val LEAD_BIAS = "t9/correction_lead_bias"
+    private const val SLIP_MARGIN = "t9/slip_correction_margin"
+    private const val TAIL_MARGIN = "t9/tail_correction_margin"
     private const val DIGIT_MARGIN = "t9/digit_edit_margin"
     private const val FUZZY_LEAD_MARGIN = "translator/cyime_fuzzy_lead_margin"
     private const val TRANSPOSITION = "translator/cyime_transposition_correction"
@@ -586,23 +602,31 @@ object SpellingPatches {
         return true
     }
 
-    private val managed = Regex("(?m)^[ \\t]*${Regex.escape(START)}\\r?\\n[\\s\\S]*?^[ \\t]*${Regex.escape(END)}(?:\\r?\\n|$)")
+    private fun managed(start: String, end: String) =
+        Regex("(?m)^[ \\t]*${Regex.escape(start)}\\r?\\n[\\s\\S]*?^[ \\t]*${Regex.escape(end)}(?:\\r?\\n|$)")
+    private val managed = managed(START, END)
 
     internal fun withoutBlock(original: String): String = original.replace(managed, "")
 
+    /** 同一个 custom.yaml 里别的功能自己管的一段（[PackageDefaults] 的包标点），起止标记不同，互不覆盖。 */
+    internal fun withoutBlock(original: String, start: String, end: String): String = original.replace(managed(start, end), "")
+
     /** 去掉旧的一段，[lines] 不空时紧接在 `patch:` 下面写新的一段。写出的不是合法 YAML 时返回 null。 */
-    internal fun patch(original: String, lines: List<String>): String? {
-        val starts = original.lineSequence().count { it.trim() == START }
-        if (starts != original.lineSequence().count { it.trim() == END } || starts > 1) return null
-        val base = withoutBlock(original)
+    internal fun patch(original: String, lines: List<String>): String? = patch(original, lines, START, END)
+
+    /** 同 [patch]，段的起止标记由调用方给（[PackageDefaults] 用自己的一段）。 */
+    internal fun patch(original: String, lines: List<String>, start: String, end: String): String? {
+        val starts = original.lineSequence().count { it.trim() == start }
+        if (starts != original.lineSequence().count { it.trim() == end } || starts > 1) return null
+        val base = withoutBlock(original, start, end)
         if (lines.isEmpty()) return base
         val newline = if (original.contains("\r\n")) "\r\n" else "\n"
         val patchLine = Regex("(?m)^patch:[ \\t]*(?:#[^\\r\\n]*)?(?:\\r?\\n|$)").find(base)
         val indentation = patchLine?.let { line ->
             Regex("(?m)^([ ]+)\\S").find(base.substring(line.range.last + 1))?.groupValues?.get(1)
         } ?: "  "
-        val block = "$indentation$START$newline" + lines.joinToString("") { "$indentation$it$newline" } +
-            "$indentation$END$newline"
+        val block = "$indentation$start$newline" + lines.joinToString("") { "$indentation$it$newline" } +
+            "$indentation$end$newline"
         val output = if (patchLine == null) {
             val head = base.trimEnd().removeSuffix("...").trimEnd()
             (if (head.isEmpty()) "" else head + newline) + "patch:$newline$block"

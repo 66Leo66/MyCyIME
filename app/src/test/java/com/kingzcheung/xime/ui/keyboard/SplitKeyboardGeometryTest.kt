@@ -303,4 +303,17 @@ class SplitKeyboardGeometryTest {
         val start = SplitKeyboardGeometry.MIN_GAP_FRACTION + 0.01f
         assertTrue(SplitKeyboardGeometry.joinAt(start) < start - 0.02f)
     }
+
+    /** 状态栏显隐使输入法窗口上沿/左沿伸缩而键盘未重排时，已测得的中缝各行、栏顶和外侧边同步平移（#1154）。 */
+    @Test fun shiftWindowOriginMovesRowsBarAreaAndOuterTogether() {
+        val gap = SplitKeyboardGap()
+        val owner = Any()
+        gap.reportBarTop(1371f)
+        gap.reportAreaTop(1486f)
+        gap.reportRow(0, androidx.compose.ui.geometry.Rect(1400f, 1486f, 1992f, 1680f))
+        gap.updateOuter(owner, 60f to 3332f)
+        gap.shiftWindowOrigin(-24f, -105f)
+        assertEquals(androidx.compose.ui.geometry.Rect(1376f, 1266f, 1968f, 2253f), gap.hole(2253f))
+        assertEquals(36f to 3308f, gap.outerX)
+    }
 }

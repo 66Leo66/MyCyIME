@@ -6,6 +6,7 @@ import com.kingzcheung.xime.clipboard.ClipboardImages
 import com.kingzcheung.xime.clipboard.ClipboardManager
 import com.kingzcheung.xime.feedback.Feedbacks
 import com.kingzcheung.xime.model.ModelManager
+import com.kingzcheung.xime.rime.RimePaths
 import com.kingzcheung.xime.settings.SchemaManifestManager.BUILTIN_PACKAGE_ID
 import com.kingzcheung.xime.util.FileLogger
 import java.io.File
@@ -36,6 +37,7 @@ object StorageStats {
     const val ID_PERSONAL_HANDWRITING = "personal_handwriting"
     const val ID_HANDWRITING_SAMPLES = "handwriting_samples"
     const val ID_SAVED_CAPTIONS = "saved_captions"
+    const val ID_TRANSCRIPTIONS = "transcriptions"
     const val ID_DEV_EXPORTS = "dev_exports"
     const val ID_OTHER = "other"
 
@@ -46,16 +48,19 @@ object StorageStats {
         ID_PERSONAL_HANDWRITING,
         ID_HANDWRITING_SAMPLES,
         ID_SAVED_CAPTIONS,
+        ID_TRANSCRIPTIONS,
         ID_DEV_EXPORTS,
     )
 
-    private val DEDICATED_EXTERNAL_DIRS = setOf(
-        "speech_tuning",
-        "handwriting_models",
-        "handwriting_training",
-        Environment.DIRECTORY_DOWNLOADS,
-    )
     private const val CAPTION_FEED_FILE = "caption-feed.wav"
+
+    /**
+     * 「导出快照与临时数据」只删这里写明的东西（外部私有目录 Android/data/<包名>/files/ 下）：开发用的词库快照、
+     * 触控统计（cyime-dev/），adb 推进来学/忘的词表（learn.tsv / unlearn.tsv）。
+     * 以前反过来写「除了几个专类目录，别的全删」：本机实测代价表 perf-costs.json、以后新加的目录也会被递归删掉（12-13 P0 排查 R03）。
+     * 没写在这里的一律不删；新加一种可清的临时文件，在这里加一行并在 StorageStatsTest 里加一条。
+     */
+    internal val DEV_EXPORT_ENTRIES = setOf("cyime-dev", "learn.tsv", "unlearn.tsv")
 
     /** 统计类目（只读信息；清除能力见 [clearCategory]）。 */
     data class Category(
@@ -73,7 +78,9 @@ object StorageStats {
 
     fun modelsDir(context: Context): File = File(context.filesDir, "models")
     fun rimeDir(context: Context): File = File(context.filesDir, "rime")
-    fun rimeBuildDir(context: Context): File = File(context.filesDir, "rime/build")
+    /** 占空间的编译结果：正在用的和正在编的；现在是同一个文件夹。 */
+    private fun rimeBuildDirs(context: Context): List<File> =
+        listOf(RimePaths.activeBuild(context), RimePaths.candidateBuild(context)).distinct()
     fun rimeLogsDir(context: Context): File = File(context.filesDir, "rime/logs")
     fun pluginsDir(context: Context): File = File(context.filesDir, "plugins")
     fun pluginIconsDir(context: Context): File = File(context.filesDir, "plugin_icons")
@@ -82,6 +89,7 @@ object StorageStats {
     /** 旧版本的语音模型目录；新版首次使用时迁到 models/，没迁走的残留也算模型。 */
     fun legacyAsrModelsDir(context: Context): File = File(context.filesDir, "asr_models")
     fun speakerDir(context: Context): File = File(context.filesDir, "speaker")
+    fun transcriptionsDir(context: Context): File = File(context.filesDir, "transcriptions")
 
     /** 方案市场下载包目录（与 rime/ 同级；builtin 子目录为内置方案包，不可清除）。 */
     fun marketDir(context: Context): File = File(context.filesDir, "market")
@@ -137,7 +145,7 @@ object StorageStats {
         val modelsSize = counter.count(modelsDir(context)) + counter.count(legacyAsrModelsDir(context))
         val ocrSize = counter.count(context.noBackupFilesDir)
         val speakerSize = counter.count(speakerDir(context))
-        val buildSize = counter.count(rimeBuildDir(context)) + counter.count(rimeLogsDir(context))
+        val buildSize = rimeBuildDirs(context).sumOf { counter.count(it) } + counter.count(rimeLogsDir(context))
         val builtinMarketSize = counter.count(File(marketDir(context), BUILTIN_PACKAGE_ID))
         val schemasSize = counter.count(rimeDir(context)) + builtinMarketSize
         val pluginsSize = counter.count(pluginsDir(context)) + counter.count(pluginIconsDir(context))
@@ -151,7 +159,8 @@ object StorageStats {
         val personalHandwritingSize = personalHandwritingDirs(context).sumOf { counter.count(it) }
         val handwritingSamplesSize = handwritingSampleDirs(context).sumOf { counter.count(it) }
         val savedCaptionsSize = counter.count(savedCaptionsDir(context))
-        val devExportsSize = counter.count(context.getExternalFilesDir(null))
+        val transcriptionsSize = counter.count(transcriptionsDir(context))
+        val devExportsSize = devExportTargets(context.getExternalFilesDir(null)).sumOf { counter.count(it) }
         val otherSize = counter.count(context.dataDir)
 
         return filterVisibleCategories(
@@ -197,6 +206,13 @@ object StorageStats {
                     title = "已保存的字幕",
                     description = "实时字幕导出的本地文本记录",
                     sizeBytes = savedCaptionsSize,
+                    clearable = true,
+                ),
+                Category(
+                    id = ID_TRANSCRIPTIONS,
+                    title = "录音转文字记录",
+                    description = "本机保存的长录音与音视频转写文本及缓存音轨",
+                    sizeBytes = transcriptionsSize,
                     clearable = true,
                 ),
                 Category(
@@ -306,7 +322,8 @@ object StorageStats {
             ID_PERSONAL_HANDWRITING -> clearFileTargets(personalHandwritingDirs(context))
             ID_HANDWRITING_SAMPLES -> clearFileTargets(handwritingSampleDirs(context))
             ID_SAVED_CAPTIONS -> savedCaptionsDir(context)?.let(::deleteContents) ?: true
-            ID_DEV_EXPORTS -> clearRemainingExternalFiles(context.getExternalFilesDir(null))
+            ID_TRANSCRIPTIONS -> com.kingzcheung.xime.transcribe.TranscribeStore.clearAll(context)
+            ID_DEV_EXPORTS -> clearDevExports(context.getExternalFilesDir(null))
             else -> false
         }
     }
@@ -321,12 +338,15 @@ object StorageStats {
         return ok
     }
 
-    internal fun clearRemainingExternalFiles(extRoot: File?): Boolean {
-        if (extRoot == null || !extRoot.exists()) return true
+    /** [extRoot] 下「导出快照与临时数据」认得的那几样（[DEV_EXPORT_ENTRIES]），只列存在的。 */
+    internal fun devExportTargets(extRoot: File?): List<File> =
+        if (extRoot == null) emptyList() else DEV_EXPORT_ENTRIES.map { File(extRoot, it) }.filter { it.exists() }
+
+    /** 只删 [DEV_EXPORT_ENTRIES] 里写明的；外部目录里别的（专类目录、实测代价表、不认识的）一律留着。 */
+    internal fun clearDevExports(extRoot: File?): Boolean {
         var ok = true
-        extRoot.listFiles()?.forEach { child ->
-            if (child.name in DEDICATED_EXTERNAL_DIRS || child.name == CAPTION_FEED_FILE) return@forEach
-            if (!child.deleteRecursively()) ok = false
+        for (target in devExportTargets(extRoot)) {
+            if (!target.deleteRecursively()) ok = false
         }
         return ok
     }
@@ -347,11 +367,15 @@ object StorageStats {
 
     private fun clearModels(context: Context): Boolean {
         var ok = true
+        // 轻量版正在用的那一档整句模型留着（12-14 他：必定有整句模型），不算清除失败。
+        val kept = ModelManager.getAllModels().filter { com.kingzcheung.xime.model.SentenceModelGuarantee.blocksDelete(context, it.id) }
         for (model in ModelManager.getAllModels()) {
+            if (model in kept) continue
             if (!ModelManager.deleteModel(context, model)) ok = false
         }
         // 未知来源的残余模型目录（如旧版本残留）一并移除
         modelsDir(context).listFiles()?.forEach { dir ->
+            if (kept.any { it.id == dir.name }) return@forEach
             if (!dir.deleteRecursively()) ok = false
         }
         if (!legacyAsrModelsDir(context).deleteRecursively()) ok = false
@@ -363,7 +387,7 @@ object StorageStats {
      * 部署 hash 命中时会直接跳过编译，build 缺失而 hash 残留会导致引擎无产物可用。
      */
     private fun clearSchemaCache(context: Context): Boolean {
-        val ok = deleteContents(rimeBuildDir(context)) && deleteContents(rimeLogsDir(context))
+        val ok = deleteContents(RimePaths.candidateBuild(context)) && deleteContents(rimeLogsDir(context))
         SettingsPreferences.setDeploymentHash(context, "")
         SettingsPreferences.setDeploymentDone(context, false)
         return ok

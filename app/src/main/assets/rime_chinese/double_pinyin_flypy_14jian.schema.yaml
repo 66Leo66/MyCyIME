@@ -53,6 +53,8 @@ engine:
   filters:
     - cyime_candidate_policy
     - cyime_mixed_order
+    # 生僻字接在同读音最少见的规范字后面（12-14，lua/cyime_rare_order.lua）。
+    - lua_filter@*cyime_rare_order
     # 时间、日期、星期后面接当前时间和日期（设置 › 语言与方案 › 中文输出，默认关）。
     - cyime_datetime
     - simplifier@emoji
@@ -248,5 +250,13 @@ t9:
   whole_input_phrases: 16
   prefer_user_entries: true
   ngram_user_weight: 0.3
+  # 2026-12-14 P0「学了以后越打越差」(librime-t9/src/learned_evidence.h)：学过的词按「词库概率 + 他选过的次数」算分，
+  # 不再占词库词的位置、不再无条件排在词库词前面、不再让整句模型跳过这句。learned_evidence_prior：整句里，词库的
+  # 估计相当于他多少次上屏；learned_code_prior：同一串按键的几个词之间，词库的比例相当于几次选择；
+  # learned_evidence_share：整句打分时，在词组模型自己的估计上再加多少份学习带来的提升。
+  # 数值和实测见 pinyin_14jian.schema.yaml（同一套引擎路径）。
+  learned_evidence_prior: 3000
+  learned_code_prior: 10
+  learned_evidence_share: 0.5
   ngram_dictionary_prior: 0.02
   reading_table: cyime_readings

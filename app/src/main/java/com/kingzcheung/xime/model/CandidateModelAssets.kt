@@ -72,6 +72,17 @@ internal object CandidateModelAssets {
         }
     }
 
+    fun hasPendingInstall(context: Context, models: List<ModelInfo> = catalog()): Boolean {
+        val runtime = File(context.filesDir, "rime")
+        for (model in models) {
+            if (SettingsPreferences.getPrefsPublic(context).getBoolean(disabledKey(model.id), false)) continue
+            val source = ModelStorage.getModelDir(context, model.id)
+            val version = model.versions.firstOrNull { hasDownloadedModelFiles(source, it) } ?: continue
+            if (!hasDownloadedModelFiles(runtime, version)) return true
+        }
+        return false
+    }
+
     fun installAvailable(context: Context, models: List<ModelInfo> = catalog()) {
         for (model in models) {
             if (SettingsPreferences.getPrefsPublic(context).getBoolean(disabledKey(model.id), false)) continue
@@ -166,7 +177,8 @@ internal object CandidateModelAssets {
                 file.isFile && !File(modelDir, name).isFile && !isBundledCopy(context, name, file)
             }) return
         val manifest = File(runtime, ".cyime-bundled-manifest").takeIf { it.isFile }?.readText().orEmpty()
-        if (hasExternalGrammarConsumer(runtime, manifest, names)) return
+        if (hasExternalGrammarConsumer(runtime,
+                com.kingzcheung.xime.rime.RimePaths.activeBuild(context), manifest, names)) return
         if (!ModelManager.deleteModel(context, grammar))
             com.kingzcheung.xime.util.FileLogger.w("CandidateModels", "语法增强已被词组模型取代，但未能删除")
     }
@@ -223,13 +235,13 @@ internal object CandidateModelAssets {
 }
 
 /** 自定义或外部方案仍引用同一个模型时，保留文件，即使它原本由模型管理页下载。 */
-internal fun hasExternalGrammarConsumer(runtime: File, bundledManifest: String, grammarFiles: List<String>): Boolean {
+internal fun hasExternalGrammarConsumer(runtime: File, build: File, bundledManifest: String, grammarFiles: List<String>): Boolean {
     val names = grammarFiles.map { it.removeSuffix(".gram") }
     return runtime.listFiles()?.any { source ->
         if (!source.name.endsWith(".schema.yaml") && !source.name.endsWith(".custom.yaml")) return@any false
         if (isBundledCopy(bundledManifest, source.name, source)) return@any false
         // 同时检查编译后的方案，涵盖通过 __include 间接引用的模型。
-        listOf(source, File(runtime, "build/${source.name}")).any { file ->
+        listOf(source, File(build, source.name)).any { file ->
             file.isFile && file.useLines { lines -> lines.any { line -> names.any { it in line } } }
         }
     } ?: true

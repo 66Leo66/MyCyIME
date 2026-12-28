@@ -6,10 +6,13 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import com.kingzcheung.xime.keyboard.GestureAction
+import com.kingzcheung.xime.ui.keyboard.CornerMode
+import com.kingzcheung.xime.ui.keyboard.CornerModes
 import com.kingzcheung.xime.ui.keyboard.CursorGestureMode
 import com.kingzcheung.xime.ui.keyboard.KeySlideMode
 import com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences
 import com.kingzcheung.xime.ui.keyboard.SideSymbolTarget
+import com.kingzcheung.xime.ui.keyboard.SlideKeyboard
 import com.kingzcheung.xime.ui.keyboard.SpaceHoldAction
 import com.kingzcheung.xime.ui.keyboard.SymbolInputMode
 import org.json.JSONObject
@@ -242,7 +245,8 @@ class KeySettingsBackupTest {
         assertEquals(0.35f, restored.symbolLongPressSeconds, 1e-4f)
         assertTrue(restored.longPressScalesAll)
         assertEquals(62f, restored.symbolSwipeDp, 1e-4f)
-        assertEquals(KeySlideMode.STROKE_ASSIST, restored.activeKeySlideMode)
+        // 12-13：恢复的是每类键盘的「键上滑动」选择。
+        assertTrue(com.kingzcheung.xime.ui.keyboard.KeySlide.STROKE in restored.keySlides.chineseLetters)
         assertTrue(restored.strokeAssistSlideActive)
         // reverse=true 时 upperDirection="up"，c.up=copy 应显示在上方角标
         assertEquals("复制" to null, LetterSwipeBindings.cornerLabels(restored.chineseLetterSwipes, "c", restored.reverseSymbolSwipe))
@@ -758,6 +762,87 @@ class KeySettingsBackupTest {
         assertEquals("⌘", KeysConfigHelper.getKeyGesture("k", false)!!.swipeUp!!.value)
         assertEquals(GestureAction.NONE, KeysConfigHelper.getKeyGesture("l", false)!!.swipeDown!!.action)
         assertEquals(mapOf("k.left" to "clipboard"), prefsAfterRestart.chineseLetterSwipes)
+    }
+
+    private val fourModes = CornerModes(CornerMode.SWIPE_BUBBLE, CornerMode.SWIPE_LONG, CornerMode.LONG_ONLY, CornerMode.SWIPE)
+
+    private fun saveCorners(modes: CornerModes, longOnlyBubble: Boolean, otherPages: Boolean) {
+        val now = KeyboardInputPreferences.read(app)
+        now.copy(cornerSettings = now.cornerSettings.copy(modes = modes, longOnlyBubble = longOnlyBubble,
+            otherPagesCorners = otherPages)).save(app)
+    }
+
+    private fun assertCorners(modes: CornerModes, longOnlyBubble: Boolean, otherPages: Boolean) {
+        val now = KeyboardInputPreferences.read(app).cornerSettings
+        assertEquals(modes, now.modes)
+        assertEquals(longOnlyBubble, now.longOnlyBubble)
+        assertEquals(otherPages, now.otherPagesCorners)
+    }
+
+    /** 导出的文件去掉「角标输入方式」那一组，就是 12-18 以前导出的样子。 */
+    private fun withoutCornerModes(settings: JSONObject) {
+        SlideKeyboard.entries.forEach { settings.remove(CornerModes.prefKey(it)) }
+        listOf(CornerModes.MIGRATED_KEY, KeyboardInputPreferences.OTHER_PAGES_CORNERS_KEY,
+            KeyboardInputPreferences.LONG_ONLY_BUBBLE_KEY).forEach { settings.remove(it) }
+    }
+
+    /** T19 · 角标输入方式：每个键盘各自的方式导出再导入原样回来；清空的手机上导入也一样。 */
+    @Test
+    fun t19_cornerModesRoundTrip() {
+        saveCorners(fourModes, longOnlyBubble = true, otherPages = false)
+        val exported = KeySettingsBackup.encode(app)
+
+        saveCorners(CornerModes.all(CornerMode.SWIPE), longOnlyBubble = false, otherPages = true)
+        KeySettingsBackup.apply(app, KeySettingsBackup.decode(exported))
+        assertCorners(fourModes, longOnlyBubble = true, otherPages = false)
+
+        SettingsPreferences.getPrefsPublic(app).edit().clear().commit()
+        KeysConfigHelper.loadConfig(app)
+        KeySettingsBackup.apply(app, KeySettingsBackup.decode(exported))
+        assertCorners(fourModes, longOnlyBubble = true, otherPages = false)
+    }
+
+    /** T20 · 老备份没有这一项：别的按键设置照备份换，本机选的角标方式不动（按键备份、手机 ZIP 都一样）。 */
+    @Test
+    fun t20_oldBackupsKeepTheCurrentCornerModes() {
+        val prefs = SettingsPreferences.getPrefsPublic(app)
+        prefs.edit().putString("qwerty_symbols_zh_up.w", "★").commit()
+        val root = JSONObject(KeySettingsBackup.encode(app).toString(Charsets.UTF_8))
+        withoutCornerModes(root.getJSONObject("settings"))
+
+        saveCorners(fourModes, longOnlyBubble = true, otherPages = false)
+        prefs.edit().putString("qwerty_symbols_zh_up.w", "wrong").commit()
+        KeySettingsBackup.apply(app, KeySettingsBackup.decode(root.toString().toByteArray(Charsets.UTF_8)))
+        assertEquals("★", prefs.getString("qwerty_symbols_zh_up.w", null))
+        assertCorners(fourModes, longOnlyBubble = true, otherPages = false)
+
+        val out = ByteArrayOutputStream()
+        BackupManager.writeLocalBackup(app, out, includePersonal = false)
+        val zip = out.toByteArray()
+        val settings = JSONObject(readZipEntry(zip, BackupManager.META_PREFIX + "settings.json")!!)
+        withoutCornerModes(settings)
+        val oldZip = buildZip(mapOf(BackupManager.META_PREFIX + "manifest.json" to readZipEntry(zip, BackupManager.META_PREFIX + "manifest.json")!!,
+            BackupManager.META_PREFIX + "settings.json" to settings.toString()))
+        prefs.edit().putString("qwerty_symbols_zh_up.w", "wrong").commit()
+        restoreZipInJvm(oldZip).getOrThrow()
+        assertEquals("★", prefs.getString("qwerty_symbols_zh_up.w", null))
+        assertCorners(fourModes, longOnlyBubble = true, otherPages = false)
+    }
+
+    /** T21 · 旧版本升上来、还没动过设置就导出：导出的是现在键盘上用的方式，导进已经选过别的方式的手机也对。 */
+    @Test
+    fun t21_notYetMigratedSettingsExportTheEffectiveCornerModes() {
+        val prefs = SettingsPreferences.getPrefsPublic(app)
+        prefs.edit().putBoolean(KeyboardInputPreferences.CORNER_SYMBOL_INPUT_KEY, true)
+            .putString("symbol_input_mode", SymbolInputMode.LONG_PRESS.name).commit()
+        val before = KeyboardInputPreferences.read(app)
+        assertFalse(prefs.contains(CornerModes.MIGRATED_KEY))
+        val exported = KeySettingsBackup.encode(app)
+        assertEquals(before.cornerModes, KeyboardInputPreferences.read(app).cornerModes)
+
+        saveCorners(fourModes, longOnlyBubble = true, otherPages = false)
+        KeySettingsBackup.apply(app, KeySettingsBackup.decode(exported))
+        assertEquals(CornerModes.all(CornerMode.SWIPE_LONG), KeyboardInputPreferences.read(app).cornerModes)
     }
 
     private fun restoreZipInJvm(bytes: ByteArray): Result<Unit> =

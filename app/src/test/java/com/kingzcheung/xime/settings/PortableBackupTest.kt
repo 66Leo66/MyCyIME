@@ -155,4 +155,28 @@ class PortableBackupTest {
             PortableBackup.encode(typing, listOf(phrase), learning, listOf(cell)).replace("dong jing", "bad/path"),
         )) assertThrows(Exception::class.java) { PortableBackup.decode(text) }
     }
+
+    @Test fun userDbSnapshotsWithLongEvidenceFieldRoundTripAndRejectInvalidValues() {
+        // #1156：1.16.12 起 UserDbValue::Pack() 输出可选的 l=<lee> 长期证据字段，导出和导入必须接受。
+        val withLongEvidence = PortableUserDb(
+            "cyime",
+            "# Rime user dictionary\n#@/db_name\tcyime.userdb\n#@/db_type\tuserdb\n#@/tick\t42\n" +
+                "ni hao \t你好\tc=3 d=1.5 t=42 l=2.75\n" +
+                "ce shi \t测试\tc=1 d=0.5 t=40 l=0\n" +
+                "ke xue \t科学\tc=2 d=1.2e-05 t=41 l=1.5e-06\n" +
+                "jiu ban \t旧版\tc=4 d=2 t=10\n",
+        )
+        val encoded = PortableBackup.encode(typing, emptyList(), null, emptyList(), listOf(withLongEvidence))
+        val decoded = PortableBackup.decode(encoded)
+        assertEquals(listOf(withLongEvidence), decoded.databases)
+
+        // 负数或非有限 l= 仍必须拒绝。
+        for (bad in listOf("c=1 d=1 t=1 l=-0.5", "c=1 d=1 t=1 l=NaN", "c=1 d=1 t=1 l=inf")) {
+            val broken = PortableUserDb(
+                "cyime",
+                "# Rime user dictionary\n#@/db_name\tcyime.userdb\n#@/db_type\tuserdb\n#@/tick\t1\nni \t你\t$bad\n",
+            )
+            assertThrows(bad, IllegalArgumentException::class.java) { PortableUserDb.validate(listOf(broken)) }
+        }
+    }
 }

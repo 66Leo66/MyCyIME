@@ -151,6 +151,7 @@ object DoublePinyinSchemes {
         if (scheme.ownLayout != null) {
             if (base.readText().contains(DoublePinyinScheme.pauseId(BASE)))
                 writeIfChanged(File(rimeDir, "${DoublePinyinScheme.pauseId(scheme.id)}.schema.yaml"), scheme.pauseSchema())
+            writeRadicalSchema(rimeDir, scheme, base.readText())
             writeIfChanged(File(rimeDir, "${scheme.id}.schema.yaml"), scheme.schema(base.readText()))
             val flypyTable = File(rimeDir, "en_dicts/cn_en_flypy.txt")
             if (flypyTable.isFile) writeIfChanged(File(rimeDir, "en_dicts/${DoublePinyinScheme.cnEnName(scheme.id)}.txt"),
@@ -163,6 +164,7 @@ object DoublePinyinSchemes {
             // 停顿纠错索引先写：方案文件里把它列为依赖，部署时得已经在。小鹤方案还没带这项（旧安装包的文件）时不写。
             if (base.readText().contains(DoublePinyinScheme.pauseId(BASE)))
                 writeIfChanged(File(rimeDir, "${DoublePinyinScheme.pauseId(scheme.id)}.schema.yaml"), scheme.pauseSchema())
+            writeRadicalSchema(rimeDir, scheme, base.readText())
             writeIfChanged(File(rimeDir, "${scheme.id}.schema.yaml"), scheme.schema(base.readText()))
             val base14 = File(rimeDir, "${DoublePinyinScheme.k14Id(BASE)}.schema.yaml")
             // 14 键、九键没有分号键：ing 在分号上的方案（微软双拼）把分号并到 L 键（DoublePinyinScheme.k14Schema、t9Schema）。
@@ -195,6 +197,12 @@ object DoublePinyinSchemes {
      * 每个有合并键的自建布局各写一个本方案的版本，不再有合并键或已删除的布局的旧版本删掉。
      * 合并键布局不一定有分号键：ing 在分号上的方案（微软双拼）和 14 键一样把分号并到 L 键（DoublePinyinScheme.layoutSchema）。
      */
+    /** uU 拆字索引同停顿纠错索引：方案文件把它列为依赖，先写；小鹤方案还没带这项（旧安装包的文件）时不写。 */
+    private fun writeRadicalSchema(rimeDir: File, scheme: DoublePinyinScheme, base: String) {
+        if (base.contains(DoublePinyinScheme.radicalId(BASE)))
+            writeIfChanged(File(rimeDir, "${DoublePinyinScheme.radicalId(scheme.id)}.schema.yaml"), scheme.radicalSchema())
+    }
+
     private fun writeLayoutVariants(rimeDir: File, scheme: DoublePinyinScheme, flypyBase: String, layouts: List<CustomKeyboardLayout>) {
         val wanted = layouts.filter { it.mergedGroups.isNotEmpty() }
         val base26 by lazy { if (scheme.id == BASE) flypyBase else scheme.schema(flypyBase) }
@@ -323,7 +331,7 @@ object DoublePinyinSchemes {
      * 旧版（1.15.94、1.15.95）每个双拼方案生成过一份「双拼纠错索引」（cyime_edit_*），现在换成了停顿纠错索引
      * （cyime_pause_*），旧文件没人删，被当成没写语言的导入方案列进「语言与方案」。只删名字对得上的那几份和它们的编译产物。
      */
-    internal fun retireOldCorrectionIndexes(rimeDir: File) {
+    internal fun retireOldCorrectionIndexes(rimeDir: File, build: File) {
         val stale = rimeDir.listFiles { f -> f.name.startsWith(OLD_CORRECTION_PREFIX) && f.name.endsWith(".schema.yaml") }
             .orEmpty().filter { file ->
                 runCatching { file.readText() }.getOrDefault("")
@@ -332,7 +340,7 @@ object DoublePinyinSchemes {
         for (file in stale) {
             val id = file.name.removeSuffix(".schema.yaml")
             if (!file.delete()) { Log.w(TAG, "Cannot remove old ${file.name}"); continue }
-            File(rimeDir, "build").listFiles { f -> f.name.startsWith("$id.") }.orEmpty().forEach { it.delete() }
+            build.listFiles { f -> f.name.startsWith("$id.") }.orEmpty().forEach { it.delete() }
         }
     }
 
@@ -360,7 +368,7 @@ object DoublePinyinSchemes {
 
     /** 初始化时调用：小鹤双拼方案随版本更新后，其他内置、自定义方案和各九键、14 键、布局版本跟着更新。 */
     @Synchronized fun install(context: Context, rimeDir: File) {
-        retireOldCorrectionIndexes(rimeDir)
+        retireOldCorrectionIndexes(rimeDir, com.kingzcheung.xime.rime.RimePaths.candidateBuild(context))
         runCatching { forgetOldCorrectionIndexes(context, rimeDir) }
             .onFailure { Log.w(TAG, "Cannot drop old correction indexes from the schema list", it) }
         val layouts = mergedLayouts(context)
@@ -460,6 +468,7 @@ object DoublePinyinSchemes {
             File(rimeDir, "${DoublePinyinScheme.t9Id(id)}.schema.yaml").delete()
             File(rimeDir, "${DoublePinyinScheme.k14Id(id)}.schema.yaml").delete()
             File(rimeDir, "${DoublePinyinScheme.pauseId(id)}.schema.yaml").delete()
+            File(rimeDir, "${DoublePinyinScheme.radicalId(id)}.schema.yaml").delete()
             File(rimeDir, "en_dicts/${DoublePinyinScheme.cnEnName(id)}.txt").delete()
             File(rimeDir, "${DoublePinyinScheme.cnEnDictName(id)}.dict.yaml").delete()
             File(rimeDir, "${DoublePinyinScheme.cnEnDictName(id)}.schema.yaml").delete()

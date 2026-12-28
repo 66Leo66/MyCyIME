@@ -76,8 +76,7 @@ internal fun CellDictionaryImportGuide(onDismiss: () -> Unit, onImport: () -> Un
 
 @Composable
 private fun GuideHeading(text: String) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 8.dp))
+    SettingsGroupTitle(text)
 }
 
 @Composable

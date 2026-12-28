@@ -47,12 +47,20 @@ internal object TerminalEditor {
     /**
      * #772：声明成 TYPE_NULL、其实是普通文本框的输入框（抖音直播间评论框的报告：编辑面板的全选、选择没反应，
      * 按住 !@# 的 Ctrl+A 能全选——只有终端分支会让这两条路结果不同）。真终端（Termux、ConnectBot）的连接读不出
-     * 文字（getExtractedText 是 null）；读得出文字的是文本框，全选和选择按普通输入框做。别的动作照旧按终端。
+     * 文字（getExtractedText 是 null）；读得出文字的是文本框。只认 TYPE_NULL：Termius 那种按包名认的终端不动。
      */
-    fun selectsLikeTextBox(action: String, inputType: Int, ic: InputConnection): Boolean {
-        if (action != "select_all" && !action.startsWith("select_")) return false
+    fun readableTextBox(inputType: Int, ic: InputConnection): Boolean {
         if (inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_NULL) return false
         return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0)?.text != null }.getOrDefault(false)
+    }
+
+    /**
+     * 编辑面板的动作在 [readableTextBox] 里按普通输入框做：全选、选择（#772），还有移光标的方向键、行首行尾（#403）——
+     * 这类框收到文末的右键会把焦点交给别的控件、收起键盘，按普通输入框走才有到头就停的判断。粘贴、复制、撤销照旧按终端。
+     */
+    fun editsLikeTextBox(action: String, inputType: Int, ic: InputConnection): Boolean {
+        if (action != "select_all" && !action.startsWith("select_") && keyForEditingAction(action) == null) return false
+        return readableTextBox(inputType, ic)
     }
 
     /** 编辑面板与手势里的光标动作在终端里对应的按键；选择类动作终端没有选区，按普通移动处理。 */

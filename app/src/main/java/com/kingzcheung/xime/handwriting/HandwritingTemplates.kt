@@ -45,9 +45,11 @@ object HandwritingTemplates {
             }
         }
 
-        /** 这类模板现在能不能用：假名只要内置汉字手写模型；字母模板要公式模型。 */
+        /** 这类模板现在能不能用：假名只要有 CyInk-Ja 神经模型、内置汉字手写模型或 2D 字形库；字母模板要公式模型。 */
         fun available(context: Context): Boolean = when (this) {
-            KANA -> HandwritingEngine.hasModel(context, InputLanguage.CHINESE)
+            KANA -> CyInkJaRecognizer.isAvailable(context) ||
+                HandwritingEngine.hasModel(context, InputLanguage.CHINESE) ||
+                JapaneseVisualMatcher.hasAsset(context)
             LATIN -> FormulaRecognizer.isAvailable(context)
         }
 
@@ -111,6 +113,9 @@ object HandwritingTemplates {
         BuiltinSet("kana_default_strokes.json", "kana_default_och.bin", "kana_default_och.json"),
         BuiltinSet("japanese_kanji_strokes.json", "japanese_kanji_och.bin", "japanese_kanji_och.json"),
     )
+    /** 补齐内置简体模型字表缺失的日语新字体与常用汉字（駅/広/図/辺/態/語/車/読…，不改动上方 6 个冻结包文件）。 */
+    private const val SHINJITAI_VECTORS = "handwriting/japanese_shinjitai_och.bin"
+    private const val SHINJITAI_META = "handwriting/japanese_shinjitai_och.json"
     private const val DEFAULT_CACHE = "kana_default_och_v2.json"
     private const val LATIN_DEFAULT_STROKES = "handwriting/latin_default_strokes.json"
     private const val LATIN_DEFAULT_CACHE = "latin_default_v1.json"
@@ -238,7 +243,10 @@ object HandwritingTemplates {
     private fun prepareDefaults(context: Context, script: Script) {
         if (synchronized(this) { defaults.containsKey(script) }) return
         if (script == Script.LATIN) return prepareLatinDefaults(context)
-        if (!script.available(context)) return
+        // 预热 CyInk-Ja 双流神经模型（若已安装）与内置 2D 笔顺容错字形库
+        runCatching { CyInkJaRecognizer.ensureLoaded(context) }
+        runCatching { JapaneseVisualMatcher.bank(context) }
+        if (!HandwritingEngine.hasModel(context, InputLanguage.CHINESE)) return
         val personal = HandwritingEngine.personalModelFile(context).takeIf { it.isFile }
         val model = personal ?: File(com.kingzcheung.xime.model.ModelStorage.getModelDir(context, "ochwpro"), "ochwpro.onnx")
         val stamp = "${model.path}:${model.length()}:${model.lastModified()}"
@@ -252,10 +260,16 @@ object HandwritingTemplates {
         }.getOrNull()
         val list = cached ?: runCatching {
             val sha = sha256(model)
-            BUILTIN_SETS.flatMap { set ->
+            val base = BUILTIN_SETS.flatMap { set ->
                 decodePrecomputed(HandwritingAssets.readText(context, set.meta), HandwritingAssets.readBytes(context, set.vectors), sha)
                     ?.map { (label, feat) -> Entry(label, feat, "builtin") } ?: return@runCatching null
             }
+            val shinjitai = runCatching {
+                val meta = context.assets.open(SHINJITAI_META).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val bin = context.assets.open(SHINJITAI_VECTORS).use { it.readBytes() }
+                decodePrecomputed(meta, bin, sha)?.map { (label, feat) -> Entry(label, feat, "builtin") }.orEmpty()
+            }.getOrDefault(emptyList())
+            base + shinjitai
         }.onFailure { Log.w(TAG, "precomputed kana templates unreadable", it) }.getOrNull() ?: runCatching {
             val out = mutableListOf<Entry>()
             for (set in BUILTIN_SETS) {
@@ -393,28 +407,47 @@ object HandwritingTemplates {
      */
     fun recognize(context: Context, script: Script, strokes: List<List<Pair<Float, Float>>>, topK: Int = 8,
                   remember: Boolean = true): List<Pair<String, Float>> {
+        if (script == Script.KANA && CyInkJaRecognizer.isAvailable(context)) {
+            val neural = CyInkJaRecognizer.recognize(context, strokes, topK)
+            if (neural.isNotEmpty()) return neural
+        }
         val list = synchronized(this) { entries(context, script).toList() }
         val builtin = synchronized(this) { defaults[script].orEmpty() }
-        if (list.isEmpty() && builtin.isEmpty()) return emptyList()
-        // 日语：同一次模型输出既当假名特征，也直接给出漢字（换成日语字形、按日语常用度）
-        val raw = if (script == Script.KANA) kanaRaw(context, strokes) else emptyList()
-        val query = (if (script == Script.KANA) raw.takeIf { it.isNotEmpty() }?.let { r -> Feature.fromProbabilities(r.map { it.index to it.score }) }
-            else feature(context, script, strokes)) ?: return emptyList()
+        val useVisual = script == Script.KANA &&
+            com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseHandwritingVisualAssistEnabled(context)
+        val visual = if (useVisual) JapaneseVisualMatcher.match(context, strokes, topK = 80) else emptyList()
+        if (list.isEmpty() && builtin.isEmpty() && visual.isEmpty()) return emptyList()
+
+        // 日语：同一次模型输出既当假名特征，也直接给出漢字（换成日语字形、按日语常用度），再与 2D 笔顺容错字形融合
+        val raw = if (script == Script.KANA && (list.isNotEmpty() || builtin.isNotEmpty())) kanaRaw(context, strokes) else emptyList()
+        val query = when {
+            script == Script.KANA -> raw.takeIf { it.isNotEmpty() }?.let { r -> Feature.fromProbabilities(r.map { it.index to it.score }) }
+            else -> feature(context, script, strokes)
+        }
         if (remember) {
             lastFeature = query
-            lastScript = script
+            lastScript = if (query != null) script else null
         }
-        val kanji = if (script == Script.KANA) JapaneseKanji.tableFor(context) else null
-        val ranked = rank(query, list.map { it.label to it.feat }, builtin.map { it.label to it.feat }, topK, raw, kanji)
-        return if (script == Script.KANA) KanaMarks.fix(ranked, strokes) else ranked
+        if (script == Script.KANA) {
+            val kanji = JapaneseKanji.tableFor(context)
+            val scores1d = if (query != null) {
+                rawScores(query, list.map { it.label to it.feat }, builtin.map { it.label to it.feat }, raw, kanji)
+            } else emptyMap()
+            val fused = fuseJapanese(scores1d, visual, topK)
+            return KanaMarks.fix(fused, strokes)
+        }
+        val q = query ?: return emptyList()
+        return rank(q, list.map { it.label to it.feat }, builtin.map { it.label to it.feat }, topK, raw, null)
     }
 
-    /**
-     * 每个字取最像的模板；自己的模板加 [PERSONAL_BONUS]。日语另加模型认出的漢字并按常用度微调。
-     * 分数换算到 0~1。
-     */
-    internal fun rank(query: Feature, personal: List<Pair<String, Feature>>, builtin: List<Pair<String, Feature>>, topK: Int,
-                      raw: List<HandwritingRawCandidate> = emptyList(), kanji: JapaneseKanji.Table? = null): List<Pair<String, Float>> {
+    /** 计算 1D 模板与汉字模型原始相似度（[-1, 1] 尺度，未压缩到 0~1）。 */
+    private fun rawScores(
+        query: Feature,
+        personal: List<Pair<String, Feature>>,
+        builtin: List<Pair<String, Feature>>,
+        raw: List<HandwritingRawCandidate>,
+        kanji: JapaneseKanji.Table?,
+    ): HashMap<String, Float> {
         val best = HashMap<String, Float>()
         for ((label, feat) in personal) {
             val s = query.dot(feat) + PERSONAL_BONUS
@@ -428,6 +461,70 @@ object HandwritingTemplates {
             JapaneseKanji.addModelKanji(best, raw, query, kanji)
             JapaneseKanji.applyFrequency(best, kanji)
         }
+        return best
+    }
+
+    /**
+     * 日语 1D 序列识别与 2D 笔顺容错字形匹配的置信度自适应融合：
+     * - 1D 置信高（常规笔顺）时，1D 与 2D 联合排序，大幅提升常用汉字/新字体/假名首选率；
+     * - 1D 置信低（倒笔顺、拆笔、生僻日字）时，平滑提高 2D 权重并在前 3 位保留纯 2D 首选；
+     * - 分数保持在 [-1, 1] 余弦尺度再映射到 (0, 1]，确保叠写切分阈值一致。
+     */
+    internal fun fuseJapanese(
+        scores1d: Map<String, Float>,
+        visual2d: List<Pair<String, Float>>,
+        topK: Int,
+    ): List<Pair<String, Float>> {
+        if (topK <= 0) return emptyList()
+        if (scores1d.isEmpty()) {
+            return visual2d.take(topK).map { (ch, s) -> ch to ((s + 1f) / 2f).coerceIn(0.0001f, 1f) }
+        }
+        if (visual2d.isEmpty()) {
+            return scores1d.entries.sortedByDescending { it.value }.take(topK)
+                .map { it.key to ((it.value + 1f) / 2f).coerceIn(0.0001f, 1f) }
+        }
+        val top1d = scores1d.entries.sortedByDescending { it.value }.take(80)
+        val top1Score1d = top1d.firstOrNull()?.value ?: 0f
+        val w1 = 0.25f + 0.45f * ((top1Score1d - 0.45f) / 0.35f).coerceIn(0f, 1f)
+        val w2 = 1.25f - w1
+        val wSum = w1 + w2
+
+        val map1d = HashMap<String, Float>(top1d.size * 2)
+        for ((ch, s) in top1d) map1d[ch] = s
+        val map2d = HashMap<String, Float>(visual2d.size * 2)
+        for ((ch, s) in visual2d) {
+            if (s > (map2d[ch] ?: -2f)) map2d[ch] = s
+        }
+
+        val combined = HashMap<String, Float>((map1d.size + map2d.size) * 2)
+        for (ch in map1d.keys) {
+            combined[ch] = (w1 * (map1d[ch] ?: 0f) + w2 * (map2d[ch] ?: 0f)) / wSum
+        }
+        for ((ch, s2) in map2d) {
+            if (ch !in combined) combined[ch] = (w2 * s2) / wSum
+        }
+
+        val ranked = combined.entries.sortedByDescending { it.value }.take(topK).map { it.key to it.value }.toMutableList()
+        // 1D 不够确信时（如倒笔顺/错笔数），保底将纯 2D 首选放入前 3 位，不让噪声 1D 挤掉正确字形。
+        val visTop = visual2d.firstOrNull()
+        if (top1Score1d < 0.78f && visTop != null && ranked.take(3).none { it.first == visTop.first }) {
+            val insertAt = minOf(2, ranked.size)
+            val existing = ranked.indexOfFirst { it.first == visTop.first }
+            val promotedScore = if (insertAt < ranked.size) ranked[insertAt].second else visTop.second * (w2 / wSum)
+            if (existing >= 0) ranked.removeAt(existing)
+            ranked.add(insertAt, visTop.first to promotedScore)
+            if (ranked.size > topK) ranked.removeAt(ranked.lastIndex)
+        }
+        return ranked.map { (ch, s) -> ch to ((s + 1f) / 2f).coerceIn(0.0001f, 1f) }
+    }
+
+    /**
+     * 每个字取最像的模板；自己的模板加 [PERSONAL_BONUS]。日语另加模型认出的漢字并按常用度微调。
+     * 分数换算到 0~1。
+     */
+    internal fun rank(query: Feature, personal: List<Pair<String, Feature>>, builtin: List<Pair<String, Feature>>, topK: Int,
+                      raw: List<HandwritingRawCandidate> = emptyList(), kanji: JapaneseKanji.Table? = null): List<Pair<String, Float>> {
+        val best = rawScores(query, personal, builtin, raw, kanji)
         return best.entries.sortedByDescending { it.value }.take(topK)
             .map { it.key to ((it.value + 1f) / 2f).coerceIn(0.0001f, 1f) }
     }

@@ -34,6 +34,24 @@ class DirectAuxCodeTest {
             engineProfile = EngineProfile.Rime(DoublePinyinScheme.k14Id(DoublePinyinScheme.FLYPY.id))), flypy)!!.fourteen)
     }
 
+    /** 12-13 全拼直接辅助：只在本机全拼 26 键、开了开关时有，表头 #qp；默认关、合并键、双拼开关都不影响它。 */
+    @Test fun fullPinyinDirectCodesOnlyWhenItsOwnSwitchIsOn() {
+        val pinyin = InputProfile(InputLanguage.CHINESE, InputScheme.PINYIN, InputLayout.QWERTY, EngineProfile.Rime("rime_ice"))
+        assertNull(DirectAuxLayout.resolve(pinyin, flypy))
+        assertEquals(DirectAuxLayout(flypy, emptyList(), false, fullPinyin = true),
+            DirectAuxLayout.resolve(pinyin, flypy, doublePinyin = false, fullPinyin = true))
+        assertNull(DirectAuxLayout.resolve(pinyin.copy(layout = InputLayout.MERGED14), flypy, fullPinyin = true))
+        assertNull(DirectAuxLayout.resolve(pinyin.copy(layout = InputLayout.T9), flypy, fullPinyin = true))
+        assertNull(DirectAuxLayout.resolve(pinyin, null, fullPinyin = true))
+        // 全拼开关不让双拼直接辅助跟着开；双拼开关关了双拼就没有。
+        assertNull(DirectAuxLayout.resolve(profile, flypy, doublePinyin = false, fullPinyin = true))
+        assertFalse(DirectAuxLayout.resolve(profile, flypy, fullPinyin = true)!!.fullPinyin)
+        val data = AuxCodeTables.directTable({ path -> File("src/main/assets", path).inputStream() },
+            flypy, emptyList(), false, fullPinyin = true).toString(Charsets.UTF_8)
+        assertTrue(data.startsWith("#qp\n"))
+        assertTrue('小' in rows(data).getValue("ld"))
+    }
+
     private fun rows(table: String): Map<String, String> = table.lineSequence().filter { '\t' in it }
         .associate { it.substringBefore('\t') to it.substringAfter('\t') }
 

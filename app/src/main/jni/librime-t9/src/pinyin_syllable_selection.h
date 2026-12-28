@@ -166,6 +166,17 @@ inline size_t ActiveSpans(const Lock& lock, size_t caret) {
   return active;
 }
 
+// Whether a reading chosen on the left rail is in force before the caret: the reader asked for Chinese there, so
+// English words and mixed sentences for the same letters are not offered (12-10 他：「我选了 bei 为什么…反而是一堆英文」).
+// Off in ascii mode, after the rail choice is undone, and while the caret sits inside the chosen reading.
+inline bool HasActiveSelection(const rime::Context& context, const rime::Schema* schema) {
+  if (!schema || context.get_option("ascii_mode")) return false;
+  Lock lock;
+  if (!Decode(context.get_property(kProperty), &lock) || lock.schema != schema->schema_id() ||
+      lock.input != context.input()) return false;
+  return ActiveSpans(lock, context.caret_pos()) > 0;
+}
+
 inline void ClearLock(rime::Context* context) {
   if (!context) return;
   if (!context->get_property(kProperty).empty()) context->set_property(kProperty, "");

@@ -69,6 +69,9 @@ object HandwritingEngine {
      */
     fun warmUp(context: Context, language: InputLanguage = InputLanguage.CHINESE) {
         if (!HandwritingLanguages.supports(language)) return
+        if (language == InputLanguage.CHINESE && CyInkZhRecognizer.isAvailable(context)) {
+            CyInkZhRecognizer.ensureLoaded(context)
+        }
         if (initialized && inferenceClient?.isBound() == true) return
         synchronized(loadLock) {
             if (initialized && inferenceClient?.isBound() == true) return
@@ -172,6 +175,7 @@ object HandwritingEngine {
     /** 手写模型是否可用（含旧版 filesDir 根目录模型迁移后检查）。 */
     fun hasModel(context: Context, language: InputLanguage = InputLanguage.CHINESE): Boolean {
         if (!HandwritingLanguages.supports(language)) return false
+        if (language == InputLanguage.CHINESE && CyInkZhRecognizer.isAvailable(context)) return true
         ModelStorage.migrateLegacyForModel(context, "ochwpro")
         val modelDir = ModelStorage.getModelDir(context, "ochwpro")
         return File(modelDir, "ochwpro.onnx").exists() && File(modelDir, "char_index.json").exists()
@@ -261,6 +265,8 @@ object HandwritingEngine {
 
     fun release() {
         generation++
+        CyInkJaRecognizer.release()
+        CyInkZhRecognizer.release()
         if (!initialized && inferenceClient == null) return
         initialized = false
         inferenceClient?.apply {

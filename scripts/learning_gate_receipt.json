@@ -1,0 +1,115 @@
+{
+  "gateVersion": 2,
+  "fingerprint": "d8182b5e544060dcb10cedaae651386f5035771d2deb468a1e630da884a89339",
+  "corpusSha256": "af49feb73ccdf9c9d525ed60a6cc301e85292ed3b4bb076e2feb9d95e6a22b94",
+  "userDictSha256": "f3c17464f5d5beb7a00cbc8a9903dcd9039270fd9efd29c85549654a89e95413",
+  "seedDictSha256": "ca2d8f0006c0f010eeed2d1d0674ae56621671ae3c2ca9dee39a2f387ac33ccf",
+  "allowedLost": 3,
+  "allowedScore": 0.5,
+  "fewPicks": 3,
+  "layouts": {
+    "26键": {
+      "sentences": 650,
+      "fresh": {
+        "first": 544,
+        "score4": 85.04
+      },
+      "learned": {
+        "first": 542,
+        "score4": 84.85
+      },
+      "lost": [
+        "约",
+        "有点半杆子的味道"
+      ],
+      "won": [],
+      "passed": true,
+      "seed": {
+        "events": 724,
+        "lost": 1,
+        "won": 3,
+        "lostTo": {
+          "先→咸（选过 4 次）": 1
+        },
+        "lostToFewPicks": {},
+        "passed": true
+      }
+    },
+    "14键": {
+      "sentences": 650,
+      "fresh": {
+        "first": 437,
+        "score4": 68.06
+      },
+      "learned": {
+        "first": 438,
+        "score4": 68.37
+      },
+      "lost": [
+        "如果你有时间的话就过来吧",
+        "约",
+        "我打了满满一盘",
+        "先买一本回去看看",
+        "不是上次同一张啊",
+        "穿了两天就开线了",
+        "这个还真问着我了"
+      ],
+      "won": [
+        "回头再说吧",
+        "我妈让我早点回家",
+        "你那张表做完了",
+        "我妈早上也这么跟我说",
+        "还是北方人呢好像",
+        "真是能省的都省了",
+        "比如如家快捷酒店",
+        "一个劲的坑消费者"
+      ],
+      "passed": true,
+      "seed": {
+        "events": 724,
+        "lost": 1,
+        "won": 7,
+        "lostTo": {
+          "先→咸（选过 4 次）": 1
+        },
+        "lostToFewPicks": {},
+        "passed": true
+      }
+    },
+    "九键": {
+      "sentences": 650,
+      "fresh": {
+        "first": 485,
+        "score4": 78.73
+      },
+      "learned": {
+        "first": 486,
+        "score4": 78.79
+      },
+      "lost": [
+        "这也太难了吧",
+        "不是一家公司的么",
+        "待机图片很有特色"
+      ],
+      "won": [
+        "我闹钟按了五遍",
+        "我早习惯了",
+        "看来你真的知道呢",
+        "不是上次同一张啊"
+      ],
+      "passed": true,
+      "seed": {
+        "events": 724,
+        "lost": 4,
+        "won": 6,
+        "lostTo": {
+          "别→扯（选过 17 次）": 3,
+          "给→嘿（选过 8 次）": 1
+        },
+        "lostToFewPicks": {},
+        "passed": true
+      }
+    }
+  },
+  "passed": true
+}

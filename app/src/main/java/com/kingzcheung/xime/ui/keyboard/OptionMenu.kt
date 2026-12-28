@@ -65,18 +65,41 @@ internal object ToolbarPressMenuGate {
 }
 
 /**
- * 按住滑动时手指指着第几行（屏幕坐标）。和语言键一样：还没进过列表就在外面松手，什么都不选；
- * 进过以后横着滑出去，留着上一次指着的那行；竖着滑出上下边，算最近的那行。
+ * 按键盘返回键先收起键盘上开着的弹出列表（12-14，他：「我弹出菜单…我没有任何手段取消」）。
+ * 键盘上的弹窗都不抢焦点，系统的返回键到不了弹窗自己，只到输入法服务：服务看到这里有开着的，就只收起最上面那个，
+ * 键盘不收。开列表的地方 [register]，关掉时调返回的函数注销。
+ */
+internal object KeyboardPopupBack {
+    private val open = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    val hasOpen: Boolean get() = open.isNotEmpty()
+
+    fun register(dismiss: () -> Unit): () -> Unit {
+        open += dismiss
+        return { open.remove(dismiss) }
+    }
+
+    /** 收起最上面（最后开）的那个；没有开着的返回 false。 */
+    fun dismissTop(): Boolean {
+        val top = open.lastOrNull() ?: return false
+        open.remove(top)
+        top()
+        return true
+    }
+}
+
+/**
+ * 按住滑动时手指指着第几行（屏幕坐标）：只有手指正压在某一行上才算指着它，滑出列表就什么都不指，
+ * 这时松手 = 取消（12-14，他：「下滑了之后我松手…不能取消…滑到别的地方也没法取消」）。
+ * 原来进过列表以后滑出去还留着上一行、往下滑出底边算最后一行（工具栏按钮最后一格是「设置」，一滑出去松手就进了设置），撤掉。
+ * [previous] 只用在两行交界没压上任何一行的那一瞬（行是紧挨着的，正常不会出现）。
  */
 internal fun optionMenuSelection(rows: List<Rect>, pointer: Offset, previous: Int?): Int? {
     if (rows.isEmpty() || !pointer.x.isFinite() || !pointer.y.isFinite()) return null
     val hit = rows.indexOfFirst { pointer.x >= it.left && pointer.x < it.right && pointer.y >= it.top && pointer.y < it.bottom }
     if (hit >= 0) return hit
-    val prev = previous?.takeIf { it in rows.indices } ?: return null
-    val left = rows.minOf { it.left }
-    val right = rows.maxOf { it.right }
-    if (pointer.x < left || pointer.x >= right) return prev
-    return if (pointer.y < rows.minOf { it.top }) 0 else if (pointer.y >= rows.maxOf { it.bottom }) rows.lastIndex else prev
+    val inColumn = pointer.x >= rows.minOf { it.left } && pointer.x < rows.maxOf { it.right } &&
+        pointer.y >= rows.minOf { it.top } && pointer.y < rows.maxOf { it.bottom }
+    return if (inColumn) previous?.takeIf { it in rows.indices } else null
 }
 
 /** 列表放在锚点（按钮、标签）正下方，左右不出屏；下面放不下就往上挪到放得下。 */
@@ -178,6 +201,12 @@ internal fun OptionMenuPopup(
 ) {
     val density = LocalDensity.current
     val position = remember { BelowAnchorPosition() }
+    // 弹窗不抢焦点，返回键到不了它自己（dismissOnBackPress 不起作用）：交给输入法服务的返回键收起（12-14）。
+    val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val unregister = KeyboardPopupBack.register { dismiss() }
+        onDispose { unregister() }
+    }
     Popup(
         popupPositionProvider = position,
         onDismissRequest = onDismiss,
@@ -206,8 +235,13 @@ internal class ToolbarPressMenuState {
 }
 
 /**
- * 工具栏按钮带长按列表时的手势：点按照常；按住到长按时间弹出列表，不松手滑到一项再松手就选它，
- * 没进过列表就松手什么都不选。按住后先滑动了算横着翻工具栏，交给外面。
+ * 工具栏按钮带长按列表时的手势：点按照常；按住到长按时间弹出列表，不松手滑到一项再松手就选它。
+ * 按住后先滑动了算横着翻工具栏，交给外面。
+ *
+ * 取消（12-14，他：「我弹出菜单…下滑了之后我松手…不能取消…滑到别的地方也没法取消」），下面哪一种都什么都不选：
+ * - 松手时手指不在任何一行上（没进过列表、滑出列表、滑回按钮上）；
+ * - 按返回键（列表马上收起，松手也不选，见 [KeyboardPopupBack]）；
+ * - 这次按压被系统取消（键盘收起、来电、别的窗口抢走触摸）：Compose 把它变成一次已被消费的松手，不能当成选中。
  */
 internal fun Modifier.toolbarPressMenu(
     menu: () -> com.kingzcheung.xime.keyboard.ToolbarPressMenu?,
@@ -262,6 +296,14 @@ internal fun Modifier.toolbarPressMenu(
                     var lastAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
                     var still = true
                     var handedOff = false
+                    // 返回键收起了列表：这次按住剩下的事件都吃掉，松手什么都不选，也不再交给拖动排序。
+                    var cancelled = false
+                    val unregisterBack = KeyboardPopupBack.register {
+                        cancelled = true
+                        still = false
+                        state.open = false
+                        state.highlighted = null
+                    }
                     try {
                         while (true) {
                             val wait = handOffAfterMillis?.takeIf { still }?.let { down.uptimeMillis + it - lastAt }
@@ -269,17 +311,22 @@ internal fun Modifier.toolbarPressMenu(
                                 else withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() }
                             if (event == null) { handedOff = true; break }
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            // 系统取消这次按压时 Compose 补一个「已被消费的松手」，不是手指松开。
+                            if (!change.pressed && change.isConsumed) cancelled = true
                             lastAt = change.uptimeMillis
                             if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) still = false
                             change.consume()
-                            state.highlighted = optionMenuSelection(state.rowList(), state.origin + change.position, state.highlighted)
+                            state.highlighted = if (cancelled) null
+                                else optionMenuSelection(state.rowList(), state.origin + change.position, state.highlighted)
                             if (state.highlighted != null) still = false
                             if (!change.pressed) break
                         }
                         val options = state.options
                         val chosen = state.highlighted?.let { options?.options?.getOrNull(it) }
-                        if (!handedOff && options != null && chosen != null && chosen != options.selected) menu.onChoose(options.key, chosen)
+                        if (!handedOff && !cancelled && options != null && chosen != null && chosen != options.selected)
+                            menu.onChoose(options.key, chosen)
                     } finally {
+                        unregisterBack()
                         loading.cancel()
                         state.open = false
                         ToolbarPressMenuGate.open = false

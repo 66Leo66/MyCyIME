@@ -177,7 +177,29 @@ data class DoublePinyinScheme(
         text = text.replace(FLYPY_CN_EN_DICT, cnEnDictName(id))
         // 停一下后的纠错索引按本方案的键位另有一份（[pauseSchema]），依赖和 cyime_omission_schema 都指过去。
         text = text.replace(pauseId(FLYPY.id), pauseId(id))
+        // uU 部件拆字的索引同样按本方案的键位另有一份（[radicalSchema]）。
+        text = text.replace(radicalId(FLYPY.id), radicalId(id))
+        // ing 在分号上的方案：uU 后面也认分号（拆字 晶 = 日日日 之外，京 = 亠口小 里的 jing 要打 j;）。
+        if (usesSemicolon) text = text.replace("radical_lookup: \"^uU[a-z]+\$\"", "radical_lookup: \"^uU[a-z;]+\$\"")
         return "$GENERATED_MARK$id\n$text"
+    }
+
+    /**
+     * uU 部件拆字的索引（#593，12-14）：部件读音按本方案的双拼编（暃 = 日 + 非，小鹤 uUrifw）。以前拆字只有部件拆字方案
+     * 自己的全拼索引，双拼方案里 uU 后只认全拼。词典仍是 radical_pinyin；部件读音是 ri'fei 这样用 ' 连起来的一整串，
+     * [BY_PART] 让引擎把拼写规则用在 ' 隔开的每个音节上，再拼成整串（jni/cyime_rime/algebra_by_part.cc）。
+     * 不能把规则改写成作用在整串上：5.9 万个整串逐条试 66 条规则，电脑上每个方案也要约 4 秒；
+     * 平板开着 6 个双拼方案，更新后在后台编译了 3 分多钟，编译期间键盘不能打字（12-14）。
+     * 内置小鹤双拼打包时生成同样一份，用部件拆字方案自带的小鹤规则（tasks-chinese.gradle.kts）。
+     */
+    fun radicalSchema(): String {
+        require(this == FLYPY || valid())
+        val radical = radicalId(id)
+        val alphabet = "zyxwvutsrqponmlkjihgfedcba" + if (usesSemicolon) ";" else ""
+        return "$GENERATED_MARK$radical\nschema:\n  schema_id: $radical\n  name: 双拼部件拆字索引\n  version: '1'\n" +
+            "translator:\n  dictionary: radical_pinyin\n  prism: $radical\n  enable_user_dict: false\n" +
+            "speller:\n  alphabet: \"$alphabet\"\n  delimiter: \" '\"\n$BY_PART  algebra:\n" +
+            algebra().joinToString("") { "    - \"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"\n" }
     }
 
     /**
@@ -236,6 +258,11 @@ data class DoublePinyinScheme(
             |  - name: ascii_punct
             |    reset: 0
             |    states: [ 。，, ．， ]
+            |  - name: traditionalization
+            |    states: [ 简, 繁 ]
+            |  - name: emoji
+            |    reset: 0
+            |    states: [ 无表情, 表情 ]
             |
             |engine:
             |  processors:
@@ -262,7 +289,11 @@ data class DoublePinyinScheme(
             |  filters:
             |    - cyime_candidate_policy
             |    - t9_filter
+            |    - simplifier@emoji
             |    - simplifier@cyime_symbols
+            |    - simplifier@cyime_chemistry
+            |    - simplifier@traditionalize
+            |    - simplifier@traditionalize_user
             |    - uniquifier
             |
             |speller:
@@ -289,10 +320,34 @@ data class DoublePinyinScheme(
             |cyime:
             |  candidate_policy: true
             |
+            |# 候选里的表情、符号名、化学式、繁体输出：和九键全拼（t9_pinyin.schema.yaml）同一组过滤器和表，
+            |# 只换候选文字，不看编码，九键双拼照样生效（#1070：以前这里只有符号名，表情、繁体等设置在九键双拼上不起作用）。
+            |emoji:
+            |  option_name: emoji
+            |  opencc_config: emoji.json
+            |  inherit_comment: false
+            |
             |cyime_symbols:
             |  option_name: cyime_symbol_names
             |  opencc_config: cyime_symbols.json
             |  inherit_comment: false
+            |
+            |cyime_chemistry:
+            |  option_name: cyime_chemical_formulas
+            |  opencc_config: cyime_chemistry.json
+            |  inherit_comment: false
+            |
+            |traditionalize:
+            |  option_name: traditionalization
+            |  opencc_config: cyime_s2tw.json
+            |  tips: none
+            |  excluded_types: [user_table]
+            |
+            |traditionalize_user:
+            |  option_name: traditionalization
+            |  opencc_config: cyime_s2tw_user.json
+            |  tips: none
+            |  excluded_types: [simplified]
             |
             |punctuator:
             |  import_preset: default
@@ -511,6 +566,12 @@ data class DoublePinyinScheme(
         /** 停一下后的纠错索引（[pauseSchema]）：每个 26 键双拼方案一个，名字是这个前缀加方案 id。不是输入方式。 */
         const val PAUSE_PREFIX = "cyime_pause_"
         fun pauseId(id: String) = PAUSE_PREFIX + id
+        /** uU 部件拆字的索引（[radicalSchema]）：每个 26 键双拼方案一个，名字是这个前缀加方案 id。不是输入方式。 */
+        const val RADICAL_PREFIX = "cyime_radical_"
+        fun radicalId(id: String) = RADICAL_PREFIX + id
+
+        /** speller 里的一行：拼写规则按 ' 隔开的单个音节算。只有 CyIME 的引擎认得。 */
+        private const val BY_PART = "  cyime_algebra_by_part: \"'\"\n"
         /** 两键编码的另外五种读法：只留第一键、只留第二键、第一键多按一下、第二键多按一下、两键打反。 */
         private val PAUSE_RULES = listOf("\$1", "\$2", "\$1\$1\$2", "\$1\$2\$2", "\$2\$1").map { "fuzz/^([a-z])([a-z])\$/$it/" }
         const val T9_SUFFIX = "_t9"

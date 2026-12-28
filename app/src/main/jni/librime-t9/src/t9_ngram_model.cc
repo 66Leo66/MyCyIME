@@ -18,6 +18,16 @@ using cyime_t9_ngram::Header3;
 using cyime_t9_ngram::WordEntry;
 
 namespace {
+// A table of [count] items of [width] bytes at [offset] lies inside a [size]-byte file. Written as a division so
+// a corrupt header with huge counts cannot wrap the multiplication around and pass (12-13 P0 audit).
+bool Fits(uint64_t offset, uint64_t count, uint64_t width, uint64_t size) {
+  return offset <= size && width > 0 && count <= (size - offset) / width;
+}
+
+// Tables are read in place through typed pointers: an offset that is not a multiple of the element alignment
+// is a damaged header (the writer aligns every table), and reading it is undefined behaviour.
+bool Aligned(uint64_t offset, uint64_t alignment) { return offset % alignment == 0; }
+
 std::mutex& OpenMutex() {
   static std::mutex mutex;
   return mutex;
@@ -93,15 +103,20 @@ bool T9NgramModel::MapV2(const char* bytes) {
   const uint64_t words = h.words, bigrams = h.bigrams, trigrams = h.trigrams;
   const bool valid = h.version == cyime_t9_ngram::kVersion && h.hash_capacity &&
       !(h.hash_capacity & (h.hash_capacity - 1)) && h.eos < words && h.bos < words &&
-      h.hash_offset + h.hash_capacity * sizeof(HashSlot) <= size_ &&
-      h.word_offset + words * sizeof(WordEntry) <= size_ &&
-      h.begin_offset + (words + 1) * sizeof(uint32_t) <= size_ &&
-      h.next_offset + bigrams * sizeof(uint32_t) <= size_ &&
-      h.logp_offset + bigrams * sizeof(float) <= size_ &&
-      h.bigram_backoff_offset + bigrams * sizeof(float) <= size_ &&
-      h.tri_begin_offset + (bigrams + 1) * sizeof(uint32_t) <= size_ &&
-      h.tri_next_offset + trigrams * sizeof(uint32_t) <= size_ &&
-      h.tri_logp_offset + trigrams * sizeof(float) <= size_;
+      words < size_ && bigrams < size_ && trigrams < size_ &&
+      Fits(h.hash_offset, h.hash_capacity, sizeof(HashSlot), size_) &&
+      Fits(h.word_offset, words, sizeof(WordEntry), size_) &&
+      Fits(h.begin_offset, words + 1, sizeof(uint32_t), size_) &&
+      Fits(h.next_offset, bigrams, sizeof(uint32_t), size_) &&
+      Fits(h.logp_offset, bigrams, sizeof(float), size_) &&
+      Fits(h.bigram_backoff_offset, bigrams, sizeof(float), size_) &&
+      Fits(h.tri_begin_offset, bigrams + 1, sizeof(uint32_t), size_) &&
+      Fits(h.tri_next_offset, trigrams, sizeof(uint32_t), size_) &&
+      Fits(h.tri_logp_offset, trigrams, sizeof(float), size_) &&
+      Aligned(h.hash_offset, alignof(HashSlot)) && Aligned(h.word_offset, alignof(WordEntry)) &&
+      Aligned(h.begin_offset, 4) && Aligned(h.next_offset, 4) && Aligned(h.logp_offset, 4) &&
+      Aligned(h.bigram_backoff_offset, 4) && Aligned(h.tri_begin_offset, 4) &&
+      Aligned(h.tri_next_offset, 4) && Aligned(h.tri_logp_offset, 4);
   if (!valid) return false;
   compact_ = false;
   version_ = h.version;
@@ -128,20 +143,24 @@ bool T9NgramModel::MapV2(const char* bytes) {
 bool T9NgramModel::MapV3(const char* bytes) {
   const Header3& h = *reinterpret_cast<const Header3*>(bytes);
   const uint64_t words = h.words, bigrams = h.bigrams, trigrams = h.trigrams;
-  const uint64_t blocks = (bigrams >> h.tri_block_shift) + 1;
+  const uint64_t blocks = h.tri_block_shift <= 16 ? (bigrams >> h.tri_block_shift) + 1 : 0;
   const bool valid = h.version == cyime_t9_ngram::kVersion3 && h.hash_capacity &&
       !(h.hash_capacity & (h.hash_capacity - 1)) && h.eos < words && h.bos < words &&
       words <= cyime_t9_ngram::kMaxCompactWords && h.tri_block_shift <= 16 &&
-      h.hash_offset + h.hash_capacity * sizeof(uint64_t) <= size_ &&
-      h.word_offset + words * 3 * sizeof(int16_t) <= size_ &&
-      h.begin_offset + (words + 1) * sizeof(uint32_t) <= size_ &&
-      h.next_offset + bigrams * 3 <= size_ &&
-      h.logp_offset + bigrams * sizeof(int16_t) <= size_ &&
-      h.bigram_backoff_offset + bigrams * sizeof(int16_t) <= size_ &&
-      h.tri_base_offset + blocks * sizeof(uint32_t) <= size_ &&
-      h.tri_lo_offset + (bigrams + 1) * sizeof(uint16_t) <= size_ &&
-      h.tri_next_offset + trigrams * 3 <= size_ &&
-      h.tri_logp_offset + trigrams * sizeof(int16_t) <= size_;
+      words < size_ && bigrams < size_ && trigrams < size_ &&
+      Fits(h.hash_offset, h.hash_capacity, sizeof(uint64_t), size_) &&
+      Fits(h.word_offset, words, 3 * sizeof(int16_t), size_) &&
+      Fits(h.begin_offset, words + 1, sizeof(uint32_t), size_) &&
+      Fits(h.next_offset, bigrams, 3, size_) &&
+      Fits(h.logp_offset, bigrams, sizeof(int16_t), size_) &&
+      Fits(h.bigram_backoff_offset, bigrams, sizeof(int16_t), size_) &&
+      Fits(h.tri_base_offset, blocks, sizeof(uint32_t), size_) &&
+      Fits(h.tri_lo_offset, bigrams + 1, sizeof(uint16_t), size_) &&
+      Fits(h.tri_next_offset, trigrams, 3, size_) &&
+      Fits(h.tri_logp_offset, trigrams, sizeof(int16_t), size_) &&
+      Aligned(h.hash_offset, 8) && Aligned(h.word_offset, 2) && Aligned(h.begin_offset, 4) &&
+      Aligned(h.logp_offset, 2) && Aligned(h.bigram_backoff_offset, 2) && Aligned(h.tri_base_offset, 4) &&
+      Aligned(h.tri_lo_offset, 2) && Aligned(h.tri_logp_offset, 2);
   if (!valid) return false;
   compact_ = true;
   version_ = h.version;
@@ -171,16 +190,22 @@ int32_t T9NgramModel::Id(const char* text, size_t size) const {
   const uint64_t key = cyime_t9_ngram::Hash(text, size);
   if (compact_) {
     const uint64_t high = key & cyime_t9_ngram::kKeyMask;
-    for (uint64_t i = key & hash_mask_;; i = (i + 1) & hash_mask_) {
+    // At most one pass over the table: a damaged file with no empty slot must not spin the keyboard forever.
+    for (uint64_t i = key & hash_mask_, probes = 0; probes <= hash_mask_; i = (i + 1) & hash_mask_, ++probes) {
       const uint64_t slot = slots3_[i];
       if (!slot) return kUnseen;
-      if ((slot & cyime_t9_ngram::kKeyMask) == high) return static_cast<int32_t>((slot & 0xFFFFFF) - 1);
+      if ((slot & cyime_t9_ngram::kKeyMask) == high) {
+        const uint64_t id = (slot & 0xFFFFFF) - 1;
+        return id < words_count_ ? static_cast<int32_t>(id) : kUnseen;  // damaged slot: unseen, not out of range
+      }
     }
+    return kUnseen;
   }
-  for (uint64_t i = key & hash_mask_;; i = (i + 1) & hash_mask_) {
-    if (slots_[i].key == key) return static_cast<int32_t>(slots_[i].id);
+  for (uint64_t i = key & hash_mask_, probes = 0; probes <= hash_mask_; i = (i + 1) & hash_mask_, ++probes) {
+    if (slots_[i].key == key) return slots_[i].id < words_count_ ? static_cast<int32_t>(slots_[i].id) : kUnseen;
     if (!slots_[i].key) return kUnseen;
   }
+  return kUnseen;
 }
 
 int64_t T9NgramModel::FindBigram(uint64_t first, uint64_t last, uint32_t word) const {

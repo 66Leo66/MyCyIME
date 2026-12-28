@@ -49,6 +49,14 @@ internal class InlineSuggestionKey(val suggestion: InlineSuggestion) {
 internal const val MAX_INLINE_SUGGESTION_SPECS = 9
 internal const val INLINE_FOCUS_SETTLE_MS = 1500L
 
+/**
+ * 一条自动填充建议 inflate 时一边（宽或高，像素）要给的大小：落在这条建议自己的规格 [min]..[max] 里，
+ * 系统才不抛 IllegalArgumentException（#1056 #989：平板/调过高度的候选栏不是 44dp，点账号框输入法就崩）。
+ * WRAP_CONTENT（-2）系统照收，原样返回；规格反了（max < min）按 min。
+ */
+internal fun fitInlineSuggestionSide(actual: Int, min: Int, max: Int): Int =
+    if (actual == android.view.ViewGroup.LayoutParams.WRAP_CONTENT) actual else actual.coerceIn(min, maxOf(min, max))
+
 internal object InlineSuggestionViews {
     // Android 14+ 上 InlineSuggestion.inflate() 会修改参与自身 hashCode() 的内部字段（#834/#920）；
     // 必须按实例引用身份作为键，否则异步 inflate 回调及重组读取会因哈希变化而丢失已生成的视图。
@@ -56,6 +64,11 @@ internal object InlineSuggestionViews {
     // Compose AndroidView 挂载时会用自己的 LayoutParams(-1/-2) 覆盖 contentView.layoutParams，
     // 必须在 inflate 回调第一时间记下系统报来的真实像素宽度，避免重组后丢失宽度变成占满整行或 0 宽。
     val widths = mutableStateMapOf<InlineSuggestionKey, Int>()
+    /** 向系统要的高度（像素，已夹进这条建议的规格）。候选栏比 44dp 高时比格子矮，显示时靠它上下居中。 */
+    private val heights = mutableStateMapOf<InlineSuggestionKey, Int>()
+
+    /** 这条建议实际要到的高度（像素）；还没要过是 null。 */
+    fun inflatedHeightPx(suggestion: Any?): Int? = (suggestion as? InlineSuggestion)?.let { heights[InlineSuggestionKey(it)] }
 
     operator fun get(suggestion: InlineSuggestion): InlineContentView? =
         views[InlineSuggestionKey(suggestion)]
@@ -101,6 +114,27 @@ internal object InlineSuggestionViews {
         if (views.containsKey(key)) return
         // null 表示已向系统请求。撤下建议时会移除此项，迟到的回调不能把它加回来。
         views[key] = null
+        // 系统要求 inflate 的大小落在请求时给的规格里（高 44dp），超出直接抛 IllegalArgumentException 把输入法带崩
+        // （1.16.11 #1056：调过候选栏高度或平板横屏时候选栏不是 44dp，「size is neither between min:110x110 and max:2213x110」）。
+        // 高度夹到这条建议自己的规格里；还是不行就不显示这一条，不崩。
+        // 宽也夹（窄的悬浮小窗、分体时比 min 窄同样会抛）；WRAP_CONTENT 系统本来就收，原样给。
+        val fitted = runCatching { suggestion.info.inlinePresentationSpec }.getOrNull()?.let { spec ->
+            Size(fitInlineSuggestionSide(size.width, spec.minSize.width, spec.maxSize.width),
+                fitInlineSuggestionSide(size.height, spec.minSize.height, spec.maxSize.height))
+        } ?: size
+        try {
+            inflateFitted(suggestion, context, fitted, key)
+            heights[key] = fitted.height
+        } catch (e: IllegalArgumentException) {
+            android.util.Log.w("InlineSuggestion", "inflate rejected size $fitted: ${e.message}")
+            views.remove(key)
+            widths.remove(key)
+            heights.remove(key)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun inflateFitted(suggestion: InlineSuggestion, context: Context, size: Size, key: InlineSuggestionKey) {
         suggestion.inflate(context, size, inflateExecutor) { contentView ->
             if (!views.containsKey(key)) return@inflate
             if (contentView == null) {
@@ -136,11 +170,13 @@ internal object InlineSuggestionViews {
     fun releaseAll() {
         views.keys.toList().forEach { release(it) }
         widths.clear()
+        heights.clear()
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun release(key: InlineSuggestionKey) {
         widths.remove(key)
+        heights.remove(key)
         views.remove(key)?.surfaceControl?.let { sc ->
             SurfaceControl.Transaction().reparent(sc, null).apply()
         }

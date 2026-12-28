@@ -29,7 +29,8 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.positionInRoot
+import com.kingzcheung.xime.ui.theme.liveWindowPosition
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -279,6 +280,33 @@ internal class SplitKeyboardGap {
         onChanged?.invoke()
     }
 
+    /** 输入法窗口上沿/左沿伸缩（如状态栏显隐）而键盘未重排时，同步平移已记下的窗口坐标。 */
+    fun shiftWindowOrigin(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        var changed = false
+        if (rows.isNotEmpty()) {
+            val shifted = rows.mapValues { (_, r) -> r.translate(dx, dy) }
+            rows.clear()
+            rows.putAll(shifted)
+            changed = true
+        }
+        if (!areaTop.isNaN() && dy != 0f) {
+            areaTop += dy
+            changed = true
+        }
+        if (!barTop.isNaN() && dy != 0f) {
+            barTop += dy
+            changed = true
+        }
+        outerX?.let { (l, r) ->
+            if (dx != 0f) {
+                outerX = (l + dx) to (r + dx)
+                changed = true
+            }
+        }
+        if (changed) onChanged?.invoke()
+    }
+
     fun updateFooterHeight(heightPx: Float) {
         if (footerHeightPx == heightPx) return
         footerHeightPx = heightPx
@@ -473,8 +501,11 @@ internal fun SplitGapSpacer(row: Int, width: Dp) {
 @Composable
 internal fun Modifier.splitGapCutout(gap: SplitKeyboardGap?): Modifier {
     if (gap == null) return this
-    var origin by remember(gap) { mutableStateOf(Offset.Zero) }
-    return onGloballyPositioned { origin = it.positionInWindow() }.drawBehind {
+    val view = LocalView.current
+    val windowLoc = remember(gap) { IntArray(2) }
+    var rootOrigin by remember(gap) { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { rootOrigin = it.positionInRoot() }.drawBehind {
+        val origin = view.liveWindowPosition(rootOrigin, windowLoc)
         val cutout = gap.cutout(origin.y + size.height) ?: return@drawBehind
         cutout.translate(Offset(-origin.x, -origin.y))
         drawPath(cutout, Color.Transparent, blendMode = BlendMode.Clear)
@@ -527,8 +558,11 @@ internal fun SplitGapRow(
     left: @Composable (leftWidth: Dp, rightWidth: Dp) -> Unit,
     right: @Composable (leftWidth: Dp, rightWidth: Dp) -> Unit,
 ) {
-    var originX by remember { mutableFloatStateOf(Float.NaN) }
-    androidx.compose.foundation.layout.BoxWithConstraints(modifier.onGloballyPositioned { originX = it.positionInWindow().x }) {
+    val view = LocalView.current
+    val windowLoc = remember { IntArray(2) }
+    var rootOriginX by remember { mutableFloatStateOf(Float.NaN) }
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.onGloballyPositioned { rootOriginX = it.positionInRoot().x }) {
+        val originX = if (rootOriginX.isNaN()) Float.NaN else view.liveWindowPosition(Offset(rootOriginX, 0f), windowLoc).x
         val density = LocalDensity.current.density
         val width = constraints.maxWidth.toFloat()
         val leftPx = if (originX.isNaN()) width / 2f else (gapWindowX.first - originX).coerceIn(0f, width)

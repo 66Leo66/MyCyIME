@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <learned_evidence.h>
+#include <rime/dict/user_dictionary.h>
 #include <rime/gear/poet.h>
 #include <utf8.h>
 #include <rime/gear/script_translator.h>
@@ -338,7 +340,7 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
                         const deque<an<Sentence>>* built, double built_rime_weight, bool* stray_decided,
                         const vector<int>* built_fuzzy, double fuzzy_penalty,
                         const string& left_context, double context_weight,
-                        const T9KvRescoreOptions* kv_opts) {
+                        const T9KvRescoreOptions* kv_opts, double eos_weight) {
   // translator/max_sentences gave the n-best to choose from; the menu keeps one sentence, as with
   // max_sentences: 1 (followed by Rime's best when that one is a correction).
   auto corrected = [&](const an<Sentence>& sentence) {
@@ -351,6 +353,8 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
   // The best sentence read through a fuzzy spelling when a typed one was chosen instead (see below).
   an<Sentence> fuzzy_choice;
   double fuzzy_score = -std::numeric_limits<double>::infinity();
+  // The best corrected sentence when none leads (see the slip rule below); it follows the typed choice.
+  an<Sentence> kept_fix;
   if (runners_up) {
     runners_up->clear();
     for (const auto& sentence : *sentences)
@@ -531,7 +535,9 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
         }
       }
       double total = -std::numeric_limits<double>::infinity();
-      for (const State& s : states[n]) total = log_add(total, s.value);
+      for (const State& s : states[n])
+        total = log_add(total, s.value + (eos_weight > 0 && s.started
+                                              ? eos_weight * ngram->LogProb3(s.prev2, s.prev1, ngram->Eos()) : 0.0));
       const auto& words = sentence.components();
       if (!words.empty() && poet) {
         total += poet->PositionAdjust(words.front().text, true, words.size() == 1);
@@ -589,8 +595,30 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
       const auto& words = sentence.components();
       return std::count_if(words.begin(), words.end(), [](const DictEntry& word) { return word.near_homophone; });
     };
+    // CyIME (learned_evidence.h): a learned word's picks raised its dictionary weight by evidence_bonus. The word
+    // model scores the text by its own estimate and knows nothing of the picks, so a share of the bonus is added for
+    // every learned word the model has (t9/learned_evidence_share; a word the model lacks is scored by its dictionary
+    // weight above, picks included). That is all a learned word gets in the choice of the sentence. The model scores
+    // the text whatever its reading, so the bonus is measured from the likelier of the dictionary's weight for this
+    // reading and the model's own ln P of the text (LearnedTextBonus).
+    const double learned_share = q.translator ? q.translator->learned_evidence_share() : 0.0;
+    const double learned_prior = q.translator && q.translator->user_dict()
+        ? q.translator->user_dict()->evidence_prior() : 0.0;
+    auto learned_bonus = [&](const Sentence& sentence) {
+      double bonus = 0;
+      if (learned_share > 0 && learned_prior > 0)
+        for (const auto& word : sentence.components()) {
+          if (!(word.evidence_bonus > 0)) continue;
+          const int32_t id = word_id(word.text);
+          if (id == ::T9NgramModel::kUnseen) continue;
+          bonus += cyime::LearnedTextBonus(word.evidence_bonus, word.evidence / learned_prior,
+                                           ngram->LogProb(::T9NgramModel::kUnseen, id));
+        }
+      return bonus;
+    };
     auto total = [&](const Sentence& sentence) {
-      return score(sentence) + rime_weight * sentence.weight() - near_penalty * near_words(sentence);
+      return score(sentence) + rime_weight * sentence.weight() - near_penalty * near_words(sentence) +
+             learned_share * learned_bonus(sentence);
     };
     deque<an<Sentence>> pool;
     for (const auto& sentence : *sentences)
@@ -700,8 +728,12 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
         const int min_c = std::max(4, kv_opts->min_syllables);
         if (nchars < min_c || nchars > 36) return false;
         if (nchars == 4 && s->components().size() < 2) return false;
-        return std::none_of(s->components().begin(), s->components().end(), [](const DictEntry& w) {
-          return w.commit_count > 0 || w.IsPredictiveMatch();
+        // A sentence with a learned word was kept from the sentence model ("preserves user-learned entries"): with
+        // his dictionary that was 106 of 545 sentences the model could have corrected, and most of the 37 first
+        // choices lost. With t9/learned_evidence_prior the picks are in the score the model's gain is added to.
+        const bool learned_out = !(q.translator && q.translator->learned_evidence());
+        return std::none_of(s->components().begin(), s->components().end(), [&](const DictEntry& w) {
+          return (learned_out && w.commit_count > 0) || w.IsPredictiveMatch();
         });
       };
       if (kv_ok(incumbent) && std::isfinite(incumbent_score)) {
@@ -861,12 +893,22 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
           if (value > chosen_score) { chosen_score = value; chosen = typed; }
         }
       }
+      // 2026-12-14 (14 keys, tablet gi7): a corrected sentence that does not lead by the margin was dropped from the
+      // menu altogether, so a slip onto the key above, below or beside was lost even in the expanded candidates
+      // (4,812 one-slip sentences of tune-1127 with the measured keys: the target nowhere in the first 30 for 44%).
+      // The best of them now follows the typed choice instead; the typed choice still leads. Same sentences, same
+      // scores, nothing more is built: one-slip target in the first 5 55.9% -> 62.7%, typed right unchanged
+      // (first 74.5%, first 5 77.8%), cloud per key median 2.35 -> 2.40 ms, p90 13.9 -> 14.0 ms.
+      // 14 keys only (slip_only): with 26 keys it put a wrong sentence second behind a correctly typed one
+      // (今天晚上有空吗, then 今天晚上有龙马: 184 of 1,410 lexicon regression rows, none of them better for it).
       an<Sentence> fixed;
       double fixed_score = chosen_score;
+      double kept_score = -std::numeric_limits<double>::infinity();
       for (const auto& sentence : *sentences) {
         if (!corrected(sentence)) continue;
         const double value = total(*sentence) - slip_margin * slips_of(sentence);
         if (value > fixed_score) { fixed_score = value; fixed = sentence; }
+        if (slip_only && value > kept_score) { kept_score = value; kept_fix = sentence; }
       }
       if (fixed) {
         sentences->clear();
@@ -883,6 +925,8 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
       sentences->push_back(chosen);
       if (fuzzy_choice && fuzzy_choice->text() != chosen->text() && fuzzy_choice->text() != near_choice->text())
         sentences->push_back(fuzzy_choice);
+      if (kept_fix && kept_fix->text() != chosen->text() && kept_fix->text() != near_choice->text())
+        sentences->push_back(kept_fix);
       return;
     }
   }
@@ -891,6 +935,7 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
   if (fuzzy_choice && fuzzy_choice->text() != chosen->text())
     sentences->push_back(fuzzy_choice);
   if (rime_best && rime_best != chosen && corrected(rime_best)) sentences->push_back(rime_best);
+  if (kept_fix && kept_fix != rime_best && kept_fix->text() != chosen->text()) sentences->push_back(kept_fix);
 }
 
 namespace {

@@ -69,7 +69,7 @@ object RimeExportManager {
      * 生成备份包字节流（不落盘、不保存到 Downloads），供文件管理导出与本地备份（BackupManager）共用。
      *
      * 包内容（v1 格式，`_xime_backup/` 前缀外均为 rime 目录相对路径）：
-     * - rime 目录文件（含 userdb / t9_digit.userdb 自造词，过滤规则见 [shouldInclude]）
+     * - rime 目录文件（含 userdb 自造词，过滤规则见 [shouldInclude]）
      * - 设置项（两种模式都含；插件、插件配置与注册表不打包，配置里可能有密码）
      *
      * @return Pair(文件名, zip 字节流)

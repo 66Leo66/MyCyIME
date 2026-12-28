@@ -24,7 +24,6 @@
 #include "t9_log.h"
 #include "t9_right_commit_utils.h"  // ParseSyllables
 #include "t9_pinyin_map.h"           // NormalizePinyinComment（声调归一化，统一入口）
-#include "t9_digit_userdict.h"      // 数字序列用户词召回（方案 A）
 
 namespace rime {
 

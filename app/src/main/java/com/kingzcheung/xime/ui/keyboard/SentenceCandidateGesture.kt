@@ -26,6 +26,8 @@ internal fun Modifier.sentenceCandidateGesture(
         val down = awaitFirstDown(requireUnconsumed = false)
         val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
         val layout = textLayout() ?: return@awaitEachGesture
+        // 空句子没有字可选：coerceIn(0, -1) 会抛异常，直接不处理这次长按。
+        if (text.isEmpty()) return@awaitEachGesture
         fun characterAt(point: Offset): Int {
             val offset = layout.getOffsetForPosition(point).coerceIn(0, text.lastIndex)
             val hit = if (offset > 0 && layout.getBoundingBox(offset - 1).contains(point)) offset - 1 else offset

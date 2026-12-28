@@ -25,11 +25,15 @@ object CyimeInputDefaults {
      */
     val dependencies = setOf("cyime_t9_english", "cyime_k14_english", "cyime_cn_en", "cyime_omission", "cyime_letter_swap",
         "cyime_digit_edit", "cyime_digit_tap", "melt_eng", "radical_pinyin", "numbers", "handwriting", "stroke_phrase",
-        "cyime_aux_zrm", "cyime_aux_flypy", "flypydz", "flypyok")
+        "flypydz", "flypyok") + SpellingPatches.AuxCode.schemaIds
 
-    /** 只给别的方案当索引或词表、自己不是输入方式的方案：上面固定的几个，加每个双拼方案停顿纠错用的索引和混合词词典。 */
+    /**
+     * 只给别的方案当索引或词表、自己不是输入方式的方案：上面固定的几个，加每个双拼方案停顿纠错、uU 拆字用的索引和混合词词典，
+     * 以及自建合并键布局的英文拼写表。
+     */
     fun isDependency(id: String) = id in dependencies || id.startsWith(DoublePinyinScheme.PAUSE_PREFIX) ||
-        id.startsWith(DoublePinyinScheme.CN_EN_DICT_PREFIX)
+        id.startsWith(DoublePinyinScheme.RADICAL_PREFIX) ||
+        id.startsWith(DoublePinyinScheme.CN_EN_DICT_PREFIX) || id.startsWith(CustomKeyboardLayout.ENGLISH_PREFIX)
 
     /**
      * 方案 × 布局的组合配置：所需的方案和布局都启用时自动启用，不作为独立条目单独开关。

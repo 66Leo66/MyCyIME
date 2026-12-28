@@ -394,4 +394,31 @@ class CornerLongPressTimingTest {
             symbolLongPressSeconds = delaySeconds, t9FlickLetters = false, t9GlideTyping = true)
         checkNineGlideMenu(prefs)
     }
+
+    /** 九键角标「仅长按」（老用户选过「关」或只开光标、笔画）时，1 键必须与 2～9 一致支持长按出 1，不能只留 1 键下滑。 */
+    @Test fun nineKeyOneMatchesTwoThroughNineWhenCornersMoveToLongPressOrBubbleMenu() {
+        val nonCorner = KeyboardInputPreferences(
+            symbolInputMode = SymbolInputMode.SWIPE_UP,
+            symbolLongPressSeconds = delaySeconds,
+            keySlides = KeySlides(t9 = setOf(KeySlide.CORNER, KeySlide.CURSOR)),
+        ).withLegacyFromSlides().withCornerMode(SlideKeyboard.T9, CornerMode.LONG_ONLY).forSlideKeyboard(SlideKeyboard.T9)
+        checkNine(nonCorner)
+
+        // 「滑动＋字母气泡」下 2～9 键长按气泡松手出数字，1 键长按松手也必须出 1。
+        committed.clear()
+        val bubble = KeyboardInputPreferences(
+            symbolInputMode = SymbolInputMode.SWIPE_UP,
+        ).withCornerMode(SlideKeyboard.T9, CornerMode.SWIPE_BUBBLE).forSlideKeyboard(SlideKeyboard.T9)
+        showNine(bubble)
+        val oneKey = rule.onAllNodesWithText("分词", ignoreCase = true, useUnmergedTree = true).onFirst()
+        rule.mainClock.autoAdvance = false
+        oneKey.performTouchInput { down(center) }
+        rule.mainClock.advanceTimeBy(T9_DIGIT_LONG_PRESS_MS + 100)
+        popup().assertExists("滑动+字母气泡模式下长按 1 键应弹出数字气泡")
+        oneKey.performTouchInput { up() }
+        rule.mainClock.advanceTimeBy(100)
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals(listOf("1"), committed)
+    }
 }

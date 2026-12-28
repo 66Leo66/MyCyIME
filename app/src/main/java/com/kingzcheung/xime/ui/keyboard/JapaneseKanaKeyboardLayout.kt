@@ -71,6 +71,9 @@ fun JapaneseKanaKeyboardLayout(
     val onCtrlShortcut: ((Char) -> Unit)? = onGestureAction?.let { action ->
         { letter: Char -> action(GestureAction.COMMAND, com.kingzcheung.xime.keyboard.CtrlShortcuts.command(letter)) }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var directKana by remember { mutableStateOf(com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseDirectKanaEnabled(context)) }
+    var directKatakana by remember { mutableStateOf(com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseDirectKanaKatakana(context)) }
     val dragSpace = LocalKeyDragSpace.current
     KeyboardKeySpacingScope(modifier, columns = 5f, verticalInset = bottomPaddingDp.dp, gridBottomMargin = 0.dp,
         policy = KeyVisualPolicy.T9, allowShrink = isFloatingMode, applyGutter = true,
@@ -93,14 +96,35 @@ fun JapaneseKanaKeyboardLayout(
                         onPress = { onKeyPressDown?.invoke(utilityKey.center.romaji) },
                         shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
                 } else CompositionLocalProvider(LocalKeyboardPunctuation provides null) {
-                    // One 無変換 hint, triggered like the nine-key delete key's 清空 (follows the corner-swipe direction setting).
-                    SwipeableKeyButton(text = "変換", onClick = { onKeyPress("japanese_convert") },
-                        backgroundColor = specialKeyBackgroundColor, textColor = specialKeyTextColor,
-                        modifier = Modifier.weight(1f).testTag("kana-convert"),
-                        swipeText = "無変換", onSwipe = { onKeyPress("japanese_undo") },
-                        followSymbolSwipeDirection = true,
-                        onPress = { onKeyPressDown?.invoke("japanese_convert") },
-                        shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
+                    if (directKana) {
+                        // 假名直出模式：点按切换平/片假名（あ/ア），滑动切回汉字转换模式。
+                        SwipeableKeyButton(
+                            text = if (directKatakana) "ア/あ" else "あ/ア",
+                            onClick = {
+                                val next = !directKatakana
+                                directKatakana = next
+                                com.kingzcheung.xime.settings.SettingsPreferences.setJapaneseDirectKanaKatakana(context, next)
+                            },
+                            backgroundColor = specialKeyBackgroundColor, textColor = specialKeyTextColor,
+                            modifier = Modifier.weight(1f).testTag("kana-convert"),
+                            swipeText = "変換", onSwipe = {
+                                directKana = false
+                                com.kingzcheung.xime.settings.SettingsPreferences.setJapaneseDirectKanaEnabled(context, false)
+                            },
+                            followSymbolSwipeDirection = true,
+                            onPress = { onKeyPressDown?.invoke("japanese_convert") },
+                            shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius,
+                        )
+                    } else {
+                        // One 無変換 hint, triggered like the nine-key delete key's 清空 (follows the corner-swipe direction setting).
+                        SwipeableKeyButton(text = "変換", onClick = { onKeyPress("japanese_convert") },
+                            backgroundColor = specialKeyBackgroundColor, textColor = specialKeyTextColor,
+                            modifier = Modifier.weight(1f).testTag("kana-convert"),
+                            swipeText = "無変換", onSwipe = { onKeyPress("japanese_undo") },
+                            followSymbolSwipeDirection = true,
+                            onPress = { onKeyPressDown?.invoke("japanese_convert") },
+                            shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
+                    }
                 }
                 SwipeableIconKeyButton(icon = rememberVectorPainter(Icons.AutoMirrored.Filled.KeyboardArrowLeft),
                     onClick = { onKeyPress("japanese_left") }, onLongClick = { onKeyPressDown?.invoke("japanese_left"); onKeyPress("japanese_left") },
@@ -147,7 +171,7 @@ fun JapaneseKanaKeyboardLayout(
                     if (numberMode) KeyButton(".", { onKeyPress(".") }, keyBackgroundColor, keyTextColor,
                         Modifier.weight(1f).testTag("kana-decimal"), onPress = { onKeyPressDown?.invoke(".") },
                         shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
-                    else if (hasKanaInput) KeyButton("小゛゜", { onKanaAction(JapaneseKanaAction.Modify) }, specialKeyBackgroundColor, specialKeyTextColor,
+                    else if (hasKanaInput || directKana) KeyButton("小゛゜", { onKanaAction(JapaneseKanaAction.Modify) }, specialKeyBackgroundColor, specialKeyTextColor,
                         Modifier.weight(1f).testTag("kana-modifier"), onPress = { onKeyPressDown?.invoke("japanese_modify") }, fontSize = KeyboardKeyMetrics.LabelSize,
                         shadowEnabled = shadowEnabled, shadowElevation = shadowElevation, shadowShapeRadius = shadowShapeRadius)
                     else KanaFlickButton(japaneseKanaKeys.last(), onKanaAction, keyBackgroundColor, keyTextColor,
@@ -221,6 +245,9 @@ internal fun KanaFlickButton(
     ctrlLetter: Char? = null,
 ) {
     val currentAction by rememberUpdatedState(onAction)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var directKana by remember { mutableStateOf(com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseDirectKanaEnabled(context)) }
+    var directKatakana by remember { mutableStateOf(com.kingzcheung.xime.settings.SettingsPreferences.isJapaneseDirectKanaKatakana(context)) }
     val dragSpace = LocalKeyDragSpace.current
     var ctrlBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     val ctrlToken = remember { Any() }

@@ -29,8 +29,13 @@ import com.kingzcheung.xime.glide.GlideTracker
 /** 26 键字母键的拖动留给了键盘层（滑行或键盘上手写，12-04 三选一）：键自己不做上下滑，角标改长按。 */
 internal val LocalLetterGlide = androidx.compose.runtime.staticCompositionLocalOf { false }
 
-/** 笔画辅助在当前键盘此刻是否真正接管键区滑动（仅中文组词/联想激活时为 true，英文与中文空闲时为 false；null 表示未包裹 KeyboardView 的独立测试）。 */
-internal val LocalStrokeAssistSlideActive = androidx.compose.runtime.staticCompositionLocalOf<Boolean?> { null }
+/**
+ * 笔画辅助在当前键盘此刻是否真正接管键区滑动（仅中文组词/联想激活时为 true，英文与中文空闲时为 false；null 表示未包裹 KeyboardView 的独立测试）。
+ * 必须是 compositionLocalOf，不能是 static（12-14 平板 1.16.12 采样）：它跟着「在不在组词」变，每个词的第一个字母、上屏各变一次；
+ * static 一变，下面整张键盘（行、间距、每个键帽）从根重跑，首字母那一帧重组 21–40 ms、松手到出字 55–73 ms。
+ * 改成按读的地方失效后，只有读它的字母键（[KeyButton]）和九键布局重组。
+ */
+internal val LocalStrokeAssistSlideActive = androidx.compose.runtime.compositionLocalOf<Boolean?> { null }
 
 /** 字母键的拖动走多远（键宽的倍数）才被键盘层接管；没走到抬手算点按。键盘上手写用 [KEYBOARD_HANDWRITING_CLAIM_KEYS]。 */
 internal val LocalLetterDragClaimKeys = androidx.compose.runtime.staticCompositionLocalOf { GlideTracker.MIN_SPAN_KEYS }
@@ -137,6 +142,8 @@ internal fun Modifier.glideTyping(
     val currentOnEnd by rememberUpdatedState(onEnd)
     val currentOrigin by rememberUpdatedState(rootOrigin)
     val holdMs by rememberUpdatedState(LocalKeyboardInputPreferences.current.glideHoldMs)
+    // 「键盘上用笔写字」开着：笔不滑行（笔划过是写字或照手指按键，见 penKeyboardInk），只有手指滑行。
+    val penWrites by rememberUpdatedState(LocalPenWritesOnKeyboard.current)
     if (!enabled || letterGeometry == null) return this
     return pointerInput(letterGeometry, trail) { awaitEachGesture {
         var next: PointerInputChange? = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -147,6 +154,7 @@ internal fun Modifier.glideTyping(
             val down: PointerInputChange = next ?: break
             next = null
             if (!currentEvent.allowsGlide(down)) break
+            if (penWrites && down.type.isPen()) break
             val keys = letterGeometry.snapshot()
             if (keys.size < 26) break
             val origin = currentOrigin()

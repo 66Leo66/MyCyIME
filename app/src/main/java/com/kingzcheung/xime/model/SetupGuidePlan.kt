@@ -72,6 +72,11 @@ data class SetupFacts(
     val usesCaption: Boolean = false,
     /** 已经在手机上的模型：id → 实际占用字节。 */
     val installed: Map<String, Long> = emptyMap(),
+    /**
+     * 轻量版必定要有一档整句模型（[SentenceModelGuarantee.required]，12-14 他）：不管现在用什么布局、打法都留一档，
+     * 推荐配置不再把整句模型列进「可以删掉」。完整版安装包自带，为 false，照用不用拼音判断。
+     */
+    val sentenceModelRequired: Boolean = false,
     /** 安装包里带着、不联网就能取回的模型 id（完整版）。 */
     val inPackage: Set<String> = emptySet(),
     /** 各模型下载（或从安装包取出）后的大小。 */
@@ -325,6 +330,10 @@ object SetupGuidePlanner {
         TypingWay.KEEP -> null
     }
 
+    /** 要留一档整句模型：轻量版一律要（[SetupFacts.sentenceModelRequired]），完整版看用不用（[usesSentenceModel]）。 */
+    fun keepsSentenceModel(facts: SetupFacts, answers: SetupAnswers): Boolean =
+        facts.sentenceModelRequired || usesSentenceModel(facts, answers)
+
     /** 要用整句模型：用九键，或用拼音打中文（[usesPinyin]）。 */
     fun usesSentenceModel(facts: SetupFacts, answers: SetupAnswers): Boolean =
         answers.t9 || answers.typing == TypingWay.FULL_PINYIN && keyboardOf(facts, answers) == KeyboardWay.T9 ||
@@ -334,7 +343,7 @@ object SetupGuidePlanner {
      * 12-02 他：手机上、安装包里都没有整句模型，又要用它时，问新下哪一档：小模型（强烈推荐，默认）还是完整模型。
      * 选了「能省就省」直接用小模型，不问。
      */
-    fun asksSentenceModel(facts: SetupFacts, answers: SetupAnswers): Boolean = usesSentenceModel(facts, answers) &&
+    fun asksSentenceModel(facts: SetupFacts, answers: SetupAnswers): Boolean = keepsSentenceModel(facts, answers) &&
         !answers.memorySaver && CandidateModelCatalog.NGRAM_TIERS.none { it in facts.installed || it in facts.inPackage }
 
     /**
@@ -448,7 +457,7 @@ object SetupGuidePlanner {
 
         // 整句模型：完整 198 MB、精简 49 MB、小 24 MB。已经有哪一档就留哪一档。
         // 全拼选了九键就是用九键，“用九键打字吗”那题不再问。用拼音打中文就要它：26 键全拼、双拼的整句也用。
-        val usesModel = usesSentenceModel(facts, answers)
+        val usesModel = keepsSentenceModel(facts, answers)
         // 有内存焦虑用小模型；手机上只有更大的一档、又没联网下不了小模型时先留着，不让打字没模型可用。
         val liteReachable = available(CandidateModelCatalog.NGRAM_LITE) || facts.online
         var t9Model = if (!usesModel) null else when {
@@ -511,8 +520,18 @@ object SetupGuidePlanner {
         }
 
         val download = keep.filter { it.source == SetupSource.DOWNLOAD }.sumOf { it.bytes }
+        // 轻量版手机上一档整句模型都没有时，小模型不等 Wi-Fi（[SentenceModelGuarantee]）：用移动数据时单独说它现在就下；
+        // 选了完整或精简的，先下小模型顶上，选的那档连上 Wi-Fi 再下、下好替换。
+        val sentenceItem = keep.firstOrNull { it.id == t9Model && it.source == SetupSource.DOWNLOAD }
+        val liteNow = if (sentenceItem == null || !facts.sentenceModelRequired || !facts.metered ||
+            CandidateModelCatalog.NGRAM_TIERS.any { it in facts.installed }) 0L
+            else facts.sizes[CandidateModelCatalog.NGRAM_LITE] ?: 0L
+        val laterBytes = download - if (sentenceItem?.id == CandidateModelCatalog.NGRAM_LITE) liteNow else 0L
         if (download > 0) when {
             !facts.online -> notes += "当前无网络连接。联网后将自动下载 ${mbText(download)}。"
+            liteNow > 0 -> notes += "当前使用移动数据：整句小模型现在就下载（${mbText(liteNow)}）" +
+                (if (laterBytes > 0) "，其余 ${mbText(laterBytes)} 连接 Wi-Fi 后自动下载" else "") +
+                (if (sentenceItem?.id != CandidateModelCatalog.NGRAM_LITE) "，下好的${title(sentenceItem!!.id)}会替换小模型。" else "。")
             facts.metered -> notes += "当前使用移动数据。连接 Wi-Fi 后将自动下载 ${mbText(download)}。"
         }
         if (facts.inPackage.isNotEmpty() && remove.isNotEmpty()) {
@@ -593,6 +612,7 @@ object SetupGuidePlanner {
         SpeechModelCatalog.SENSEVOICE -> "SenseVoice"
         SpeechModelCatalog.PARAFORMER -> "Paraformer"
         SpeechModelCatalog.XASR -> "X-ASR"
+        SpeechModelCatalog.QWEN3_ASR_06B -> "Qwen3-ASR 0.6B"
         SpeechModelCatalog.ZIPFORMER -> "Zipformer · 中文"
         SpeechModelCatalog.ZIPFORMER_JA_INT8 -> "Zipformer · 日语轻量"
         SpeechModelCatalog.ZIPFORMER_JA -> "Zipformer · 日语原版"
@@ -609,7 +629,7 @@ object SetupGuidePlanner {
 
     /** 模型属于哪一类，完成页说「语音、手写模型正在下载」用。 */
     fun kind(id: String): String = when (id) {
-        SpeechModelCatalog.SENSEVOICE, SpeechModelCatalog.PARAFORMER, SpeechModelCatalog.XASR, SpeechModelCatalog.ZIPFORMER,
+        SpeechModelCatalog.SENSEVOICE, SpeechModelCatalog.PARAFORMER, SpeechModelCatalog.XASR, SpeechModelCatalog.QWEN3_ASR_06B, SpeechModelCatalog.ZIPFORMER,
         SpeechModelCatalog.ZIPFORMER_JA_INT8, SpeechModelCatalog.ZIPFORMER_JA -> "语音"
         BuiltinModelCatalog.SPEAKER_MODEL -> "字幕"
         CandidateModelCatalog.NGRAM, CandidateModelCatalog.NGRAM_SMALL, CandidateModelCatalog.NGRAM_LITE, CandidateModelCatalog.GRAMMAR -> "整句"

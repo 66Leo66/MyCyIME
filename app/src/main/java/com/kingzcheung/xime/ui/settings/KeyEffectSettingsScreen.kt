@@ -291,6 +291,8 @@ internal fun KeyVisualEffectSettings(
                 gapLight.enabled, onGapLightChange, PerformanceCosts.Item.KEY_GAP_LIGHT)
             if (gapLight.enabled) KeyGapLightDetailSettings(gapLight, onGapLightConfigChange)
             Spacer(Modifier.height(12.dp))
+            CandidateMotionToggle()
+            Spacer(Modifier.height(12.dp))
             Text("点按下方按键预览。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(8.dp))
@@ -317,6 +319,26 @@ internal fun KeyVisualEffectSettings(
             }
         }
     })
+}
+
+/** 候选出现动效（默认关）：开始打字、候选换一批时候选从下方滑上来淡入。所有布局和实体键盘候选条共用这一个开关。 */
+@Composable
+private fun CandidateMotionToggle() {
+    val prefs = com.kingzcheung.xime.settings.SettingsPreferences.getPrefsPublic(androidx.compose.ui.platform.LocalContext.current)
+    var enabled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(com.kingzcheung.xime.settings.KeyEffectPreferences.candidateMotionEnabled(prefs)) }
+    Row(Modifier.settingsSearchAnchor("候选出现动效", bleed = 16.dp).fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(value = enabled, role = Role.Switch, onValueChange = {
+            enabled = it
+            com.kingzcheung.xime.settings.KeyEffectPreferences.setCandidateMotionEnabled(prefs, it)
+        }),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text("候选出现动效", style = MaterialTheme.typography.bodyLarge)
+            Text("开始打字、候选换一批时，候选从下方滑上来淡入。关着时直接出现，不晃。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = enabled, onCheckedChange = null)
+    }
 }
 
 @Composable

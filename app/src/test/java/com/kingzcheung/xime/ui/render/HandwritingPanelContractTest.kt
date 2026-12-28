@@ -60,7 +60,9 @@ class HandwritingPanelContractTest {
     private fun show(language: InputLanguage, expanded: Boolean = false) {
         rule.setContent {
             CompositionLocalProvider(LocalKeyboardInputPreferences provides
-                KeyboardInputPreferences(frostedGlass = FrostedGlassConfig.defaults(false, enabled = false))) {
+                KeyboardInputPreferences(frostedGlass = FrostedGlassConfig.defaults(false, enabled = false),
+                    // 空格上的语言名 12-13 起默认换布局后淡掉；这里关掉淡出，查「语言写在空格键上」这条本身。
+                    spaceNameFade = false)) {
                 MaterialTheme {
                     HandwritingKeyboardLayout(language = language, bottomPaddingDp = 0, expanded = expanded,
                         modifier = Modifier.requiredSize(400.dp, 260.dp))

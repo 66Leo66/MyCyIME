@@ -112,6 +112,8 @@ object DefaultModelInstaller {
 
     fun start(context: Context) {
         val app = context.applicationContext
+        // 轻量版整句模型不等推荐配置、不看「以后再说」：进程起来、联网（下面的网络回调也叫 start）就查一次，没有就下。
+        SentenceModelGuarantee.ensure(app)
         if (com.kingzcheung.xime.BuildConfig.BUNDLED_MODELS && !bundledReady) {
             if (!started.compareAndSet(false, true)) return
             scope.launch {

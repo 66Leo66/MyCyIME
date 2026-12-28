@@ -518,6 +518,27 @@ class HardwareCandidateNavigationTest {
         assertEquals(listOf(9, 6, 5), sizes)
     }
 
+    // 他 12-16：悬浮候选卡一组放 5 个，右方向键走过第 5 个翻到下一组，再左移回来：回来的这组照样 5 个、
+    // 高亮在第 5 个（编号 5），不能按 10 个分组、把高亮放到看不见的编号 0 上。
+    @Test fun walkingBackReturnsToTheGroupAsItWasShown() {
+        val navigation = HardwareCandidateNavigation()
+        navigation.reportShown(twentyCandidates.candidates.take(10), 5)
+        val first = HardwareCandidateSnapshot(1, pinyin26, twentyCandidates, false, windowStep = navigation.step(twentyCandidates))
+        assertEquals(5, first.words.size)
+        assertTrue(navigation.moveWindow(twentyCandidates, 1, stride = first.words.size))
+        assertEquals(5, navigation.windowStart(twentyCandidates))
+        // 第二组量出来放得下 6 个（字短）：只管第二组，不改第一组怎么分。
+        navigation.reportShown(twentyCandidates.candidates.drop(5).take(10), 6)
+        assertTrue(navigation.moveWindow(twentyCandidates, -1))
+        assertEquals(0, navigation.windowStart(twentyCandidates))
+        assertEquals(5, navigation.step(twentyCandidates, 0))
+        val back = HardwareCandidateSnapshot(1, pinyin26, twentyCandidates, false,
+            windowStart = 0, windowStep = navigation.step(twentyCandidates, 0))
+        assertEquals((1..5).map { "候选$it" }, back.words)
+        navigation.highlightTail(back)
+        assertEquals(4, navigation.selectedIndex(back))
+    }
+
     @Test fun anUnmeasuredRowKeepsTheNumberedTen() {
         val navigation = HardwareCandidateNavigation()
         assertEquals(HARDWARE_PAGE_SIZE, navigation.step(twentyCandidates))

@@ -397,7 +397,10 @@ fun SymbolKeyboardLayout(
 /** 功能列比一个符号格窄一点（按一格的 0.85 算）。 */
 private const val SymbolFunctionColumnWeight = 0.85f
 
-/** 符号和表情页的删除键：按键音、长按连删、上滑清空、下滑撤回同其他键盘的删除键。 */
+/**
+ * 符号和表情页的删除键：按键音、长按连删、左右滑按距离删、上滑清空、下滑撤回同其他键盘的删除键。
+ * 颜文字页给了 [onDeleteWhole] 时，长按一次删掉整个颜文字、不连删（同 1.16.11）。
+ */
 @Composable
 internal fun PanelDeleteKey(
     onSelect: (String) -> Unit,

@@ -70,7 +70,22 @@ internal data class SharedKeyboardBackdrop(
     val motion: KeyboardBackgroundMotion? = null,
     /** Translate this frame's window origin to the Compose root in which its keycaps are placed. */
     val windowToRoot: Offset = Offset.Zero,
+    /** Non-null when [frame] and [reportSurfaceTop] are already in this ComposeView's root coordinates. */
+    val composeRoot: View? = null,
 )
+
+/**
+ * Translate a Compose-root position ([androidx.compose.ui.layout.LayoutCoordinates.positionInRoot])
+ * to [View]'s live window coordinates. When the status bar hides or shows (e.g. fullscreen video +
+ * floating window, #1154), the IME window grows or shrinks at the top while the keyboard stays put
+ * on screen, so AndroidComposeView never re-dispatches onGloballyPositioned to unchanged nodes;
+ * positionInRoot stays invariant and getLocationInWindow always reflects the current window frame.
+ */
+internal fun View.liveWindowPosition(rootPosition: Offset, scratch: IntArray = IntArray(2)): Offset {
+    if (!isAttachedToWindow) return rootPosition
+    getLocationInWindow(scratch)
+    return Offset(scratch[0] + rootPosition.x, scratch[1] + rootPosition.y)
+}
 
 /** Lowest-window-y (highest on screen) of the surfaces still attached; null when none reported. */
 internal fun highestSurfaceTop(tops: Collection<Float>): Float? = tops.minOrNull()
@@ -111,20 +126,23 @@ internal fun KeyboardBackdropHost(
     /** 「柔化顶部边缘」生效时固定卡片上沿在窗口里的 y，见 [GlassTopFeatherSource]。 */
     topFeather: androidx.compose.runtime.State<Float?>? = null,
     fixedCard: androidx.compose.runtime.State<androidx.compose.ui.geometry.Rect?>? = null,
+    /** True when [fixedCard] is already measured in this ComposeView's root coordinates. */
+    fixedCardInRoot: Boolean = false,
     /** 动态背景的钟（[rememberKeyboardBackgroundMotion]）；null = 背景不动。里面所有画背景图的地方都读它。 */
     motion: KeyboardBackgroundMotion? = null,
     gifRunning: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
-    val windowRoot = LocalView.current.rootView
+    val composeView = LocalView.current
+    val windowRoot = composeView.rootView
     // 轮播：共用背景也换成现在轮到的那张（钟是这里提供给子项的，所以直接用参数）。
     @Suppress("NAME_SHADOWING") val background = background.withCurrentSlide(motion)
     val gif = rememberKeyboardGif(background, isDark, gifRunning)
     val backdropGlass = glass.forBackground(background)
     var origin by remember { mutableStateOf(Offset.Zero) }
-    var windowToRoot by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
+    val windowLoc = remember { IntArray(2) }
     val surfaceTops = remember { mutableStateMapOf<Any, Float>() }
     val reportSurfaceTop: (Any, Float?) -> Unit = remember(surfaceTops) {
         { key, top ->
@@ -135,7 +153,10 @@ internal fun KeyboardBackdropHost(
         }
     }
     // Resize and expanded handwriting deliberately keep the requested height (no fixed card).
-    val coverTop = fixedCard?.let { backdropCoverTop(it.value?.top, highestSurfaceTop(surfaceTops.values)) }
+    val cardTopInRoot = fixedCard?.value?.top?.let { top ->
+        if (fixedCardInRoot) top else top - composeView.liveWindowPosition(Offset.Zero, windowLoc).y
+    }
+    val coverTop = fixedCard?.let { backdropCoverTop(cardTopInRoot, highestSurfaceTop(surfaceTops.values)) }
     val frame = keyboardBackdropFrame(origin, size, with(density) { backdropHeight.roundToPx() }, coverTop)
     val pixels = if (enabled) {
         rememberFrostedBackgroundImage(background, isDark, fallback, backdropGlass, frame.size, clipboardInMotion)
@@ -151,13 +172,13 @@ internal fun KeyboardBackdropHost(
             windowRoot = windowRoot,
             reportSurfaceTop = reportSurfaceTop,
             motion = motion,
-            windowToRoot = windowToRoot,
+            windowToRoot = Offset.Zero,
+            composeRoot = composeView,
         )
     } else null
     val positionModifier = if (enabled) {
         Modifier.onGloballyPositioned {
-            origin = it.positionInWindow()
-            windowToRoot = it.positionInRoot() - origin
+            origin = it.positionInRoot()
             size = it.size
         }
     } else Modifier

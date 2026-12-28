@@ -19,10 +19,20 @@ internal class CandidateForgetUndo(private val service: XimeInputMethodService) 
     /** 快照只留一份：下一次删除直接覆盖。 */
     val snapshotFile: File get() = File(service.cacheDir, "forget-undo/userdb.txt")
 
-    /** 删掉成功、快照也留成了：显示这一行。 */
+    /** 删掉成功、快照也留成了：显示这一行，并允许点「撤销」。 */
     fun offer(snapshot: RimeEngine.ForgetSnapshot, message: String) = onMain {
         main.removeCallbacks(expire)
         pending = snapshot
+        canUndo.value = true
+        service.uiState.value = service.uiState.value.copy(forgetUndoMessage = message)
+        main.postDelayed(expire, SHOW_MILLIS)
+    }
+
+    /** 未改动词库或不可撤销的结果（如动态组句、基础词库无个人词频）：同样在候选区给出明确提示，不显示「撤销」按钮。 */
+    fun notice(message: String) = onMain {
+        main.removeCallbacks(expire)
+        pending = null
+        canUndo.value = false
         service.uiState.value = service.uiState.value.copy(forgetUndoMessage = message)
         main.postDelayed(expire, SHOW_MILLIS)
     }
@@ -33,6 +43,7 @@ internal class CandidateForgetUndo(private val service: XimeInputMethodService) 
         pending = null
         onMain {
             main.removeCallbacks(expire)
+            canUndo.value = false
             if (pending == null && service.uiState.value.forgetUndoMessage != null)
                 service.uiState.value = service.uiState.value.copy(forgetUndoMessage = null)
         }
@@ -48,5 +59,7 @@ internal class CandidateForgetUndo(private val service: XimeInputMethodService) 
     companion object {
         /** 显示多久（12-07 清单里定的 3 秒）。 */
         const val SHOW_MILLIS = 3000L
+        /** 当前提示条是否带可执行的「撤销」快照；默认 true 兼容独立渲染单测。 */
+        val canUndo = androidx.compose.runtime.mutableStateOf(true)
     }
 }

@@ -160,8 +160,8 @@ class OfflineAsrBackend(
         if (retired || language == InputLanguage.UNSPECIFIED || !client.isConnected) return false
         return try {
             val selection = AsrModelManager(context).selectionForLanguage(language)
-            client.isDictationResident(selection.mode, language, SettingsPreferences.isSttWholeSentence(context),
-                SettingsPreferences.getSttWholeFinalizer(context))
+            val finalizer = SettingsPreferences.getSttWholeFinalizer(context)
+            client.isDictationResident(selection.mode, language, SettingsPreferences.isSttWholeSentence(context, finalizer), finalizer)
         } catch (_: Exception) { false }
     }
 
@@ -179,7 +179,9 @@ class OfflineAsrBackend(
             val modelManager = AsrModelManager(context)
             val selection = modelManager.selectionForLanguage(language)
             activeMode = selection.mode
-            val wholeSentence = SettingsPreferences.isSttWholeSentence(context)
+            // 定稿模型只查一遍调度表（要看模型文件在不在），整句定稿开没开和发给 :asr 的定稿模型都用它。
+            val finalizer = SettingsPreferences.getSttWholeFinalizer(context)
+            val wholeSentence = SettingsPreferences.isSttWholeSentence(context, finalizer)
             finishTimeoutMs = if (SpeechModelCatalog.isJapaneseZipformer(selection.mode))
                 JapaneseZipformerDecoding.backendTimeoutMs
                 else if (wholeSentence) WHOLE_SENTENCE_DECODE_TIMEOUT_MS + WHOLE_SESSION_BUDGET_MS + 3000L else 8000L
@@ -193,7 +195,7 @@ class OfflineAsrBackend(
                 client.setKeepModelAlive(SettingsPreferences.isSttKeepEngineAlive(context))
                 client.setSaveTuningAudio(SettingsPreferences.isSttDebugRecord(context))
                 client.setWholeSentenceFinal(wholeSentence)
-                client.setWholeSentenceFinalizer(SettingsPreferences.getSttWholeFinalizer(context))
+                client.setWholeSentenceFinalizer(finalizer)
                 client.startAsr(selection.mode, asrCallback, language).also { if (!it) problem = client.startProblem }
             }
         } catch (e: InterruptedException) {

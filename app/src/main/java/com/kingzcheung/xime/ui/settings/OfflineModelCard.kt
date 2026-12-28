@@ -1,14 +1,8 @@
 package com.kingzcheung.xime.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import com.kingzcheung.xime.ui.i18n.Text
 import androidx.compose.runtime.*
@@ -17,23 +11,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.model.*
 import com.kingzcheung.xime.speech.AsrModelManager
 import com.kingzcheung.xime.speech.SpeechModelCatalog
 import com.kingzcheung.xime.speech.SpeechModelSelection
-import com.kingzcheung.xime.speech.SpeechLanguages
+import com.kingzcheung.xime.speech.SpeechPlanner
+import com.kingzcheung.xime.speech.SpeechScenario
 import com.kingzcheung.xime.settings.InputLanguage
 import com.kingzcheung.xime.settings.SettingsPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * 每种语言一组：「说话时」用哪个模型出字，「说完后」怎么定稿（2026-11-09 重排）。
- * 原来的「中文定稿 X-ASR」「语言 → 主模型」「二次校正」三组互相牵连，看不出谁在用、怎么切；
- * 现在一条语言一条流程，选项只是原有存储值的组合，能做的事和默认值都不变。
+ * 每种语言一组：用户不选模型（speech-arch-1214）。中文由调度器按已下载的语音包和实测效果定
+ * （[AsrModelManager.plannedDictation]），其它语言照旧用语言默认；这里只说明现在怎么认，并给出还没下载、能让识别更准的包。
  */
 @Composable
 internal fun OfflineModelCard() {
@@ -41,27 +33,48 @@ internal fun OfflineModelCard() {
     val manager = remember { AsrModelManager(context) }
     val models by ModelManager.modelsFlow.collectAsState()
     val downloads by ModelManager.downloadStates.collectAsState()
-    val selected = remember { mutableStateMapOf<InputLanguage, String>().apply {
-        InputLanguage.speech.forEach { put(it, manager.getSelectedModelId(it)) }
-    } }
-    var editing by remember { mutableStateOf<InputLanguage?>(null) }
     var ready by remember { mutableStateOf(emptySet<String>()) }
-    var xasrReady by remember { mutableStateOf(false) }
+    var plans by remember { mutableStateOf(emptyMap<InputLanguage, com.kingzcheung.xime.speech.SpeechPlan?>()) }
+    var refineReady by remember { mutableStateOf(false) }
+    var captionsRefined by remember { mutableStateOf(false) }
+    // 手动指定（他 12-14 22:47：「我现在根本不知道哪个场景用哪个模型好，我必须自己试过 测试过才知道结果」）：
+    // 每个场景默认「自动」，也可以指定一个组合来试；每一项后面小字写表里的实测数（错字率、速度）。
+    var choiceVersion by remember { mutableStateOf(0) }
+    var autoPlans by remember { mutableStateOf(emptyMap<InputLanguage, com.kingzcheung.xime.speech.SpeechPlan?>()) }
+    var manual by remember { mutableStateOf(emptyMap<InputLanguage, String?>()) }
+    var choiceRows by remember { mutableStateOf(emptyMap<InputLanguage, List<ChoiceRow>>()) }
+    var qwen by remember { mutableStateOf(emptyMap<SpeechScenario, String?>()) }
+    var qwenNumbers by remember { mutableStateOf(emptyMap<SpeechScenario, kotlin.Pair<String, String>>()) }
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { ModelManager.loadFromRemote(context) } }
     LaunchedEffect(models, downloads) {
         ready = withContext(Dispatchers.IO) {
-            SpeechModelSelection.primaryIds.filter { runCatching { manager.selection(it).ready }.getOrDefault(false) }.toSet()
+            val packs = SpeechModelSelection.primaryIds.filter { runCatching { manager.selection(it).ready }.getOrDefault(false) }.toSet()
+            if (runCatching { manager.isXasrReady() }.getOrDefault(false)) packs + SpeechModelCatalog.XASR else packs
         }
-        xasrReady = withContext(Dispatchers.IO) { runCatching { manager.isXasrReady() }.getOrDefault(false) }
-        // An unchosen SenseVoice default becomes Paraformer + SenseVoice once Paraformer is downloaded.
-        InputLanguage.speech.forEach { selected[it] = withContext(Dispatchers.IO) { manager.getSelectedModelId(it) } }
+        plans = withContext(Dispatchers.IO) { listOf(InputLanguage.CHINESE, InputLanguage.JAPANESE).associateWith { manager.plannedDictation(it) } }
+        refineReady = withContext(Dispatchers.IO) { runCatching { manager.isQwen3Ready() }.getOrDefault(false) }
+        captionsRefined = withContext(Dispatchers.IO) { manager.captionRefinerDir("zh") != null }
     }
-    fun refresh(language: InputLanguage) { selected[language] = manager.getSelectedModelId(language) }
+    LaunchedEffect(models, downloads, choiceVersion) {
+        withContext(Dispatchers.IO) {
+            val languages = InputLanguage.speech.filter { manager.dictationChoices(it).isNotEmpty() }
+            autoPlans = languages.associateWith { manager.autoDictation(it) }
+            manual = languages.associateWith { manager.manualDictation(it) }
+            choiceRows = languages.associateWith { language ->
+                val code = when (language) { InputLanguage.CHINESE -> "zh"; InputLanguage.JAPANESE -> "ja"; else -> "en" }
+                manager.dictationChoices(language)
+                    // 旧的中文 Zipformer 已不提供下载：没下载就不列（与 Windows 相同）。
+                    .filter { !it.startsWith("zipformer:") || manager.choiceDownloaded(it) }
+                    .map { ChoiceRow(it, SpeechPlanner.label(it), manager.choiceDownloaded(it), manager.choiceNumbers(it, code)) }
+            }
+            qwen = listOf(SpeechScenario.FILE, SpeechScenario.CAPTION).associateWith { manager.manualQwen(it) }
+            // 千问在这两条路径上都是经把关器替换、不和 SenseVoice 融合，所以「用」那一项按不融合取数；字幕的初稿
+            // （流式 + SenseVoice）是逐处融合的，录音转文字的初稿走旧的把关器、不融合。
+            qwenNumbers = QWEN_ROWS.associate { it.scenario to (manager.pathNumbers(it.scenario, it.off, it.offFused) to manager.pathNumbers(it.scenario, it.on, false)) }
+        }
+    }
     fun download(id: String) { ModelManager.getModel(id)?.let { ModelManager.downloadModelInBackground(context, it) } }
-    val senseReady = SpeechModelCatalog.SENSEVOICE in ready
-    var wholeSentence by remember { mutableStateOf(SettingsPreferences.isSttWholeSentence(context)) }
-    var wholeFinalizer by remember { mutableStateOf(SettingsPreferences.getSttWholeFinalizer(context)) }
-    // 没开日语不列「日语语音」（用户 11-22）；存的日语模型选择不动，开了日语照旧。韩语语音（#453）同样只在开了韩语时列出。
+    // 没开日语不列「日语语音」（用户 11-22）；韩语语音（#453）同样只在开了韩语时列出。
     val shownLanguages = remember { InputLanguage.speech.filter {
         when (it) {
             InputLanguage.JAPANESE -> com.kingzcheung.xime.settings.LanguagePreferences.japaneseOn(context)
@@ -69,183 +82,120 @@ internal fun OfflineModelCard() {
             else -> true
         } } }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        shownLanguages.forEachIndexed { index, language ->
+        shownLanguages.forEach { language ->
             SettingsSection(title = "${language.displayName}语音") {
-                val content = if (index == shownLanguages.lastIndex) Modifier.testTag("speech-correction") else Modifier
-                Column(content.fillMaxWidth()) {
-                    SpeechPipeline(language, selected.getValue(language), ready, senseReady, xasrReady, wholeSentence,
-                        wholeFinalizer, downloads, onPick = { editing = language }, onDownload = ::download,
-                        onFinish = { finish, finalizer ->
-                            finalizer?.let { wholeFinalizer = it; SettingsPreferences.setSttWholeFinalizer(context, it) }
-                            val (mode, whole) = SpeechModelSelection.applyFinish(selected.getValue(language),
-                                chinese = language == InputLanguage.CHINESE, finish = finish)
-                            manager.setModel(mode, language); refresh(language)
-                            whole?.let { wholeSentence = it; SettingsPreferences.setSttWholeSentence(context, it) }
-                        })
+                Column(Modifier.fillMaxWidth().testTag("speech-language:${language.id}").padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("现在怎么认", style = MaterialTheme.typography.bodyLarge)
+                    Text(speechPlanSummary(language, plans[language], ready),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                val rows = choiceRows[language].orEmpty()
+                if (rows.isNotEmpty()) {
+                    val picked = manual[language]
+                    val auto = autoPlans[language]
+                    ChoiceRadio("自动（按实测）",
+                        auto?.let { "现在是 " + SpeechPlanner.label(SpeechPlanner.idOf(it.draft, it.steps.map { s -> s.model })) } ?: "表里没有这种语言的对比，按原来的默认",
+                        picked == null, "speech-choice:${language.id}:auto") { manager.setManualDictation(language, null); choiceVersion++ }
+                    rows.forEach { row ->
+                        ChoiceRadio(row.label + if (row.downloaded) "" else "（未下载）", row.numbers, picked == row.id,
+                            "speech-choice:${language.id}:${row.id}") { manager.setManualDictation(language, row.id); choiceVersion++ }
+                    }
+                }
+                val missing = speechPacks(language).filter { it !in ready }
+                if (missing.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    missing.forEach { id -> ModelDownloadAction(id, downloads) { download(id) } }
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
-        Text("下次说话时生效。",
+        // 千问（精修）：录音转文字整段精修；字幕要不要也精修由调度器按这台手机的实测速度定，不给开关（speech-arch-1214）。
+        SettingsSection(title = "录音转文字") {
+            Column(Modifier.fillMaxWidth().settingsSearchAnchor("精修语音包").testTag("speech-refine-row")
+                .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("精修", style = MaterialTheme.typography.bodyLarge)
+                Text(when {
+                    !refineReady -> "录音转文字先出初稿，下载后再整段听一遍、改掉错字。不影响平时语音输入"
+                    captionsRefined -> "已下载：录音转文字和实时字幕都会再听一遍、改掉错字"
+                    else -> "已下载：录音转文字会整段再听一遍、改掉错字。这台手机算不过来实时字幕，字幕不用它"
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!refineReady) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                ModelDownloadAction(SpeechModelCatalog.QWEN3_ASR_06B, downloads) { download(SpeechModelCatalog.QWEN3_ASR_06B) }
+            }
+            // 千问再听一遍：录音转文字、实时字幕各自可以指定用或不用；自动 = 按实测（这种语言千问更准、手机算得过来才用）。
+            QWEN_ROWS.forEach { group ->
+                val value = qwen[group.scenario]
+                Column(Modifier.fillMaxWidth().then(if (group.scenario == SpeechScenario.FILE) Modifier.settingsSearchAnchor("千问再听一遍") else Modifier)
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                    Text(group.title, style = MaterialTheme.typography.bodyLarge)
+                }
+                ChoiceRadio("自动（按实测）", "这种语言千问更准、手机算得过来、又已下载才用", value == null,
+                    "speech-qwen:${group.scenario.id}:auto") { manager.setManualQwen(group.scenario, null); choiceVersion++ }
+                ChoiceRadio("不用", qwenNumbers[group.scenario]?.first.orEmpty(), value == AsrModelManager.QWEN_OFF,
+                    "speech-qwen:${group.scenario.id}:off") { manager.setManualQwen(group.scenario, AsrModelManager.QWEN_OFF); choiceVersion++ }
+                ChoiceRadio("千问再听一遍" + if (refineReady) "" else "（未下载）", qwenNumbers[group.scenario]?.second.orEmpty(),
+                    value == AsrModelManager.QWEN_ON, "speech-qwen:${group.scenario.id}:on") {
+                    manager.setManualQwen(group.scenario, AsrModelManager.QWEN_ON); choiceVersion++ }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Text("默认按已下载的语音包和实测效果自动安排；也可以在每种语言下自己指定，指定了就照它用。下次说话时生效。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    editing?.let { language ->
-        SpeechModelPicker(language, SpeechModelSelection.primary(selected.getValue(language)), ready, downloads,
-            onSelect = { manager.setFirstPassModel(it, language); refresh(language); editing = null },
-            onDownload = ::download, onClose = { editing = null })
-    }
 }
 
-/** 一种语言的完整流程：说话时（点开换模型）→ 说完后（单选定稿方式）。 */
+/** 听写手动列表的一行：组合（调度表写法）、模型名、下没下载、表里的实测数。 */
+internal class ChoiceRow(val id: String, val label: String, val downloaded: Boolean, val numbers: String)
+
+/** 千问再听一遍的一组：不用 / 用 各是哪个组合（算小字用，和这个场景实际跑的顺序一致）。 */
+internal class QwenRow(val scenario: SpeechScenario, val title: String, val off: String, val offFused: Boolean, val on: String)
+
+internal val QWEN_ROWS = listOf(
+    QwenRow(SpeechScenario.FILE, "录音转文字的千问再听", "paraformer:sensevoice", false, "paraformer:sensevoice,qwen3"),
+    QwenRow(SpeechScenario.CAPTION, "实时字幕的千问再听", "paraformer:sensevoice", true, "paraformer:sensevoice,qwen3"))
+
+/** 单选的一行：标题 + 小字。 */
 @Composable
-private fun SpeechPipeline(language: InputLanguage, mode: String, ready: Set<String>, senseReady: Boolean,
-    xasrReady: Boolean, wholeSentence: Boolean, wholeFinalizer: String, downloads: Map<String, ModelDownloadState>,
-    onPick: () -> Unit, onDownload: (String) -> Unit, onFinish: (SpeechModelSelection.Finish, String?) -> Unit) {
-    val chinese = language == InputLanguage.CHINESE
-    val primary = SpeechModelSelection.primary(mode)
-    val senseVoiceAlone = primary == SpeechModelCatalog.SENSEVOICE
-    val divider = @Composable { HorizontalDivider(Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f)) }
-    Row(Modifier.fillMaxWidth().testTag("speech-language:${language.id}").clickable(onClick = onPick)
-        .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("说话时：${SpeechModelSelection.displayName(primary).orEmpty()}", style = MaterialTheme.typography.bodyLarge)
-            Text(speechModelTiming(primary) + if (primary in ready) "" else " (未下载)",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun ChoiceRadio(title: String, detail: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().testTag(tag)
+        .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+        .padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "换${language.displayName}说话时用的模型")
-    }
-    divider()
-    val options = SpeechModelSelection.finishOptions(mode, chinese)
-    if (options.size == 1) {
-        // 没得选时也写出来，整条流程一眼看全。
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("说完后：不再校正", style = MaterialTheme.typography.bodyLarge)
-            Text(if (senseVoiceAlone) "停顿时出的字就是结果" else "${language.displayName}没有二次校正",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
-    val current = SpeechModelSelection.finish(mode, chinese, wholeSentence)
-    Text("说完后", style = MaterialTheme.typography.bodyLarge,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
-    // 整句定稿：X-ASR 下载了就分成两项（SenseVoice / X-ASR），各人按自己实际说话的效果选（2026-11-22）。
-    val wholeModels = if (xasrReady) listOf(SpeechModelCatalog.SENSEVOICE, SpeechModelCatalog.XASR) else listOf(SpeechModelCatalog.SENSEVOICE)
-    val rows = options.flatMap { finish ->
-        if (finish == SpeechModelSelection.Finish.WHOLE) wholeModels.map { finish to it } else listOf(finish to null)
-    }
-    val usedFinalizer = if (xasrReady) wholeFinalizer else SpeechModelCatalog.SENSEVOICE
-    Column(Modifier.fillMaxWidth().selectableGroup()) {
-        rows.forEach { (finish, finalizer) ->
-            val (title, caption) = when (finish) {
-                SpeechModelSelection.Finish.NONE -> "不校正" to
-                    (if (senseVoiceAlone) "停顿时直接出字" else "直接用说话时出的字")
-                SpeechModelSelection.Finish.SENSEVOICE -> "SenseVoice 校正" to
-                    ("每次停顿时再认一遍" + if (senseReady) "" else " (需下载 SenseVoice)")
-                SpeechModelSelection.Finish.WHOLE -> if (finalizer == SpeechModelCatalog.XASR)
-                    "整句定稿 · X-ASR" to "说完后用 X-ASR 整句再认一遍" else
-                    "整句定稿 · SenseVoice" to ("说完后整句再认一遍，更准但稍慢" +
-                        if (xasrReady) "" else "; 也可下载 X-ASR 对比")
-            }
-            val checked = finish == current && (finalizer == null || finalizer == usedFinalizer)
-            val enabled = checked || when (finish) {
-                SpeechModelSelection.Finish.NONE -> true
-                SpeechModelSelection.Finish.SENSEVOICE -> senseReady
-                SpeechModelSelection.Finish.WHOLE -> senseVoiceAlone || senseReady
-            }
-            val anchor = if (finish == SpeechModelSelection.Finish.WHOLE && finalizer == SpeechModelCatalog.SENSEVOICE)
-                Modifier.settingsSearchAnchor("整句定稿") else Modifier
-            val tag = "speech-finish:${language.id}:${finish.name.lowercase()}" +
-                if (finalizer == SpeechModelCatalog.XASR) "-xasr" else ""
-            Row(Modifier.fillMaxWidth().then(anchor).testTag(tag)
-                .selectable(checked, enabled = enabled, role = Role.RadioButton, onClick = { onFinish(finish, finalizer) })
-                .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(checked, onClick = null, enabled = enabled)
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(title, style = MaterialTheme.typography.bodyLarge)
-                    Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-    // 下载按钮放在用到它的语言下面：SenseVoice（中英校正、中文整句的前提），X-ASR（只有中文）。
-    val needsSense = !senseReady && SpeechModelSelection.Finish.SENSEVOICE in options
-    val needsXasr = chinese && !xasrReady && SpeechModelSelection.Finish.WHOLE in options
-    if (needsSense || needsXasr) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        if (needsSense) ModelDownloadAction(SpeechModelCatalog.SENSEVOICE, downloads) { onDownload(SpeechModelCatalog.SENSEVOICE) }
-        if (needsXasr) ModelDownloadAction(SpeechModelCatalog.XASR, downloads) { onDownload(SpeechModelCatalog.XASR) }
-    }
-    Spacer(Modifier.height(8.dp))
-}
-
-/** 说话时出字的方式和大小，括号用 ASCII。 */
-internal fun speechModelTiming(id: String): String = when (id) {
-    SpeechModelCatalog.PARAFORMER -> "边说边出字 (226 MB)"
-    SpeechModelCatalog.SENSEVOICE -> "停顿后出字 (228 MB)"
-    SpeechModelCatalog.ZIPFORMER -> "边说边出字 (133 MB)"
-    SpeechModelCatalog.ZIPFORMER_JA_INT8 -> "说话中先出预览 (153 MB)"
-    SpeechModelCatalog.ZIPFORMER_JA -> "说话中先出预览 (586 MB)"
-    else -> speechModelFacts(id)
-}
-
-@Composable
-internal fun SpeechModelPicker(language: InputLanguage, selected: String, ready: Set<String>,
-    downloads: Map<String, ModelDownloadState>, onSelect: (String) -> Unit, onDownload: (String) -> Unit,
-    onClose: () -> Unit) {
-    AlertDialog(onDismissRequest = onClose, title = { Text("${language.displayName}说话时用的模型") },
-        text = {
-            SpeechModelChoices(language, selected, ready, downloads, onSelect, onDownload)
-        }, confirmButton = { TextButton(onClick = onClose) { Text("关闭") } })
-}
-
-@Composable
-internal fun SpeechModelChoices(language: InputLanguage, selected: String, ready: Set<String>,
-    downloads: Map<String, ModelDownloadState>, onSelect: (String) -> Unit, onDownload: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).selectableGroup()) {
-        SpeechModelSelection.offeredIds(selected).filter { SpeechLanguages.supports(it, language) }
-            .forEachIndexed { index, id ->
-                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .5f))
-                SpeechModelChoice(language, id, selected == id, id in ready, downloads[id],
-                    onSelect = { onSelect(id) }, onDownload = { onDownload(id) })
-            }
     }
 }
 
-@Composable
-private fun SpeechModelChoice(language: InputLanguage, id: String, checked: Boolean, ready: Boolean,
-    state: ModelDownloadState?, onSelect: () -> Unit, onDownload: () -> Unit) {
-    val name = SpeechModelSelection.displayName(id).orEmpty()
-    val progress = (state as? ModelDownloadState.Downloading)?.progress?.coerceIn(0f, 1f)
-    val error = state as? ModelDownloadState.Error
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).testTag("speech-choice:${language.id}:$id")
-            .selectable(checked, enabled = ready, role = Role.RadioButton, onClick = onSelect)
-            .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(checked, onClick = null, enabled = ready)
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(name, style = MaterialTheme.typography.bodyLarge)
-                Text(speechModelFacts(id).replace(" MB", "\u00A0MB"), style = MaterialTheme.typography.bodySmall)
-                val status = when {
-                    ready -> "已下载"
-                    progress != null -> "下载中 ${(progress * 100).toInt()}%"
-                    error != null -> error.message
-                    else -> "未下载"
-                }
-                Text(status, style = MaterialTheme.typography.labelSmall, color =
-                    if (error != null && !ready) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+/** 这种语言能用上的语音包（下载后调度器会用到）。 */
+internal fun speechPacks(language: InputLanguage): List<String> = when (language) {
+    InputLanguage.CHINESE -> listOf(SpeechModelCatalog.PARAFORMER, SpeechModelCatalog.SENSEVOICE, SpeechModelCatalog.XASR)
+    InputLanguage.ENGLISH -> listOf(SpeechModelCatalog.PARAFORMER, SpeechModelCatalog.SENSEVOICE)
+    InputLanguage.JAPANESE -> listOf(SpeechModelCatalog.ZIPFORMER_JA_INT8, SpeechModelCatalog.SENSEVOICE)
+    else -> listOf(SpeechModelCatalog.SENSEVOICE)
+}
+
+/** 现在怎么认，用说话的人看得懂的话，不写模型名。 */
+internal fun speechPlanSummary(language: InputLanguage, plan: com.kingzcheung.xime.speech.SpeechPlan?, ready: Set<String>): String {
+    if (plan != null) {
+        // 日语 Zipformer 是整句模型，说话时反复重认出预览，停顿后才定稿。
+        val live = if (plan.draft == null) "停顿后出字" else if (language == InputLanguage.JAPANESE) "说话中先出预览，停顿后定稿" else "边说边出字"
+        val after = when {
+            plan.steps.isEmpty() -> ""
+            plan.finalModel == "xasr" -> "，每次停顿和说完后整句再认一遍"
+            else -> "，每次停顿后再认一遍，逐字对照着改"
         }
-        if (!ready) {
-            if (progress != null) {
-                Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                }
-            } else {
-                val action = if (error != null) "重试" else "下载"
-                TextButton(onClick = onDownload, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .testTag("speech-download:$id").semantics { contentDescription = "$action$name" },
-                    contentPadding = PaddingValues(horizontal = 6.dp)) { Text(action) }
-            }
-        }
+        return live + after
+    }
+    return when {
+        speechPacks(language).none { it in ready } -> "还没有可用的语音包"
+        language == InputLanguage.JAPANESE -> "说话中先出预览，停顿后定稿"
+        SpeechModelCatalog.PARAFORMER in ready && SpeechModelCatalog.SENSEVOICE in ready && language != InputLanguage.JAPANESE ->
+            "边说边出字，每次停顿后再认一遍"
+        else -> "停顿后出字"
     }
 }
 
@@ -257,21 +207,33 @@ internal fun speechModelFacts(id: String): String = when (id) {
     SpeechModelCatalog.ZIPFORMER_JA_INT8 -> "日语 · 说话中先出预览 · 153 MB"
     SpeechModelCatalog.ZIPFORMER_JA -> "日语 · 说话中先出预览 · 586 MB"
     SpeechModelCatalog.XASR -> "中英 · 说完整句定稿 · 136 MB"
+    SpeechModelCatalog.QWEN3_ASR_06B -> "录音转文字精修 · 838 MB"
     else -> ""
+}
+
+/** 语音包的叫法：说它能做什么，不写模型名。 */
+internal fun speechPackName(id: String): String = when (id) {
+    SpeechModelCatalog.PARAFORMER -> "边说边出字"
+    SpeechModelCatalog.SENSEVOICE -> "停顿后校正（中英日粤韩）"
+    SpeechModelCatalog.XASR -> "中文定稿更准"
+    SpeechModelCatalog.ZIPFORMER_JA_INT8, SpeechModelCatalog.ZIPFORMER_JA -> "日语识别"
+    SpeechModelCatalog.ZIPFORMER -> "边说边出字（旧版）"
+    SpeechModelCatalog.QWEN3_ASR_06B -> "精修"
+    else -> "语音包"
 }
 
 @Composable
 private fun ModelDownloadAction(id: String, downloads: Map<String, ModelDownloadState>, onDownload: () -> Unit) {
-    // 一种语言下面可能并排两个下载按钮，写明是哪个模型。
-    val name = if (id == SpeechModelCatalog.XASR) "X-ASR" else SpeechModelSelection.displayName(id).orEmpty().substringBefore(" · ")
+    val name = speechPackName(id)
     when (val state = downloads[id]) {
         is ModelDownloadState.Downloading -> {
             LinearProgressIndicator(progress = { state.progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-            Text("$name 下载中 ${(state.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+            Text("「$name」语音包下载中 ${(state.progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
         }
         else -> {
-            TextButton(onClick = onDownload) { Text(if (state is ModelDownloadState.Error) "重试下载 $name"
-                else "下载 $name (${speechModelFacts(id).substringAfterLast(" · ")})") }
+            TextButton(onClick = onDownload, modifier = Modifier.testTag("speech-download:$id")) {
+                Text(if (state is ModelDownloadState.Error) "重试下载「$name」语音包"
+                    else "下载「$name」语音包 (${speechModelFacts(id).substringAfterLast(" · ")})") }
             if (state is ModelDownloadState.Error) Text(state.message, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall)
         }
@@ -291,7 +253,7 @@ internal fun SpeechPunctuationSettings() {
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("自动加标点", style = MaterialTheme.typography.bodyLarge)
-            Text("按意思自动加标点。本地中文要在「说完后」选整句定稿",
+            Text("按意思自动加标点",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = autoPunctuation, onCheckedChange = null,

@@ -83,11 +83,15 @@ internal fun Modifier.railScrollIndicator(state: LazyListState, color: Color): M
         if (contentHeight <= viewport + 1f) return@drawWithContent
         val inset = 4.dp.toPx()
         val track = size.height - inset * 2
-        val thumb = (track * viewport / contentHeight).coerceAtLeast(12.dp.toPx()).coerceAtMost(track)
+        if (track <= 2f) return@drawWithContent
+        val minThumb = minOf(12.dp.toPx(), track)
+        val thumb = (track * viewport / contentHeight).coerceIn(minThumb, track)
+        val scrollRange = (contentHeight - viewport).coerceAtLeast(1f)
         val scrolled = (state.firstVisibleItemIndex * itemHeight + state.firstVisibleItemScrollOffset)
-            .coerceIn(0f, contentHeight - viewport)
-        val top = inset + (track - thumb) * scrolled / (contentHeight - viewport)
-        val width = 2.5.dp.toPx()
+            .coerceIn(0f, scrollRange)
+        val top = inset + (track - thumb) * scrolled / scrollRange
+        val width = 2.5.dp.toPx().coerceAtMost(size.width.coerceAtLeast(0f))
+        if (width <= 0f) return@drawWithContent
         drawRoundRect(color, topLeft = Offset(size.width - width - 2.dp.toPx(), top), size = Size(width, thumb),
             cornerRadius = CornerRadius(width / 2), alpha = alpha)
     }

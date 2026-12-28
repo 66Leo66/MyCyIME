@@ -113,6 +113,48 @@ class CornerSymbolSwitchTest {
         assertTrue(typed.all { it == "w" })
     }
 
+    /** 键盘上实际用的那份（[forSlideKeyboard]）：中文 26 键，角标同向，方式 [mode]。 */
+    private fun chinese(mode: CornerMode, corner: Boolean = true) = KeyboardInputPreferences(reverseSymbolSwipe = true)
+        .let { if (corner) it else it.toggleKeySlideCard(SlideKeyboard.CHINESE_LETTERS, KeySlide.CORNER) }
+        .withCornerMode(SlideKeyboard.CHINESE_LETTERS, mode).forSlideKeyboard(SlideKeyboard.CHINESE_LETTERS)
+
+    /** 12-18「无」不吞按键：仅长按时上下滑都没有动作，从 q 滑到 a 松手是 a，从 a 滑到 q 松手是 q。 */
+    @Test fun longOnlySlidingEitherWayPressesTheKeyUnderTheFinger() {
+        show(chinese(CornerMode.LONG_ONLY))
+        drag(center("qwerty-key:q"), center("qwerty-key:a"))
+        drag(center("qwerty-key:a"), center("qwerty-key:q"))
+        drag(center("qwerty-key:s"), center("qwerty-key:g"))
+        assertEquals(listOf("a", "q", "g"), typed)
+    }
+
+    /**
+     * 滑动＋长按（同向）：上角标归长按，上滑是「无」，从 a 往上滑到 q 松手是 q；这套键盘的 q 没有下角标，下滑也是「无」，
+     * 从 q 滑到 a 松手是 a。q 往上滑出键盘不按任何键（键盘外没有键）。
+     */
+    @Test fun swipeLongVacantDirectionsPressTheKeyUnderTheFinger() {
+        show(chinese(CornerMode.SWIPE_LONG))
+        drag(center("qwerty-key:a"), center("qwerty-key:q"))
+        val q = center("qwerty-key:q")
+        drag(q, Offset(q.x, center("qwerty-key:a").y))
+        assertEquals(listOf("q", "a"), typed)
+    }
+
+    /** 滑动输入（同向）：q 有上角标 1，往上滑照旧出 1，不因为「无不吞键」改成按别的键。 */
+    @Test fun swipeWithACornerStillTypesTheCorner() {
+        show(chinese(CornerMode.SWIPE))
+        val q = center("qwerty-key:q")
+        drag(q, Offset(q.x, q.y - 70f * rule.density.density))
+        assertEquals(listOf("1"), typed)
+    }
+
+    /** 这个键盘「输入角标」关着：没有角标，往哪滑都按手指下的键。 */
+    @Test fun cornerOffOnThisKeyboardSlidesToTheKeyUnderTheFinger() {
+        show(chinese(CornerMode.SWIPE, corner = false))
+        drag(center("qwerty-key:q"), center("qwerty-key:a"))
+        drag(center("qwerty-key:a"), center("qwerty-key:q"))
+        assertEquals(listOf("a", "q"), typed)
+    }
+
     /** 键盘上的目标：按手指位置找键，松手按它；落在键外不按。 */
     @Test fun slideTargetsPickTheKeyUnderThePoint() {
         val targets = ShiftSlideTargets()
@@ -135,10 +177,14 @@ class CornerSymbolSwitchTest {
         assertEquals(null, targets.slideHovered)
     }
 
+    /** 12-18 起没有总开关：每个键盘的「输入角标」默认开，关掉一个键盘存了读回还是关，别的键盘不动。 */
     @Test fun switchDefaultsOnAndRoundTrips() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        assertTrue(KeyboardInputPreferences.read(app).cornerSymbolInput)
-        KeyboardInputPreferences.read(app).copy(cornerSymbolInput = false).save(app)
-        assertFalse(KeyboardInputPreferences.read(app).cornerSymbolInput)
+        val read = KeyboardInputPreferences.read(app)
+        assertTrue(SlideKeyboard.entries.all { KeySlide.CORNER in read.keySlides[it] })
+        read.toggleKeySlideCard(SlideKeyboard.T9, KeySlide.CORNER).save(app)
+        val back = KeyboardInputPreferences.read(app)
+        assertFalse(back.forSlideKeyboard(SlideKeyboard.T9).cornerSymbolInput)
+        assertTrue(back.forSlideKeyboard(SlideKeyboard.CHINESE_LETTERS).cornerSymbolInput)
     }
 }

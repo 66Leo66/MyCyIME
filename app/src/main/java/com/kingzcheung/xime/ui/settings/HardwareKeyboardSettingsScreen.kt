@@ -1,5 +1,6 @@
 package com.kingzcheung.xime.ui.settings
 
+import com.kingzcheung.xime.ui.keyboard.HardwareToolbarButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.settings.HardwareArrowKeys
+import com.kingzcheung.xime.settings.HardwareCandidateMode
 import com.kingzcheung.xime.settings.HardwareKeyboardPreferences
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -57,17 +59,31 @@ fun HardwareKeyboardSettingsContent(onBack: () -> Unit) {
             CandidatePageOption("逗号和句号", ", 上一页 / . 下一页(含 < / >)", "page_comma_period", options.pageCommaPeriod) {
                 save("page_comma_period", it)
             }
+            Text("组词时按 Shift + Delete 或 Shift + Backspace 可删除或降权高亮候选（3 秒内可撤销）；触屏长按或鼠标右键点击候选可打开固定、拆词与忘记菜单。",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("候选窗口", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.settingsSearchAnchor("候选窗口", bleed = 8.dp, bleedVertical = 4.dp).fillMaxWidth())
+            val screenKeyboardNote = if (options.showScreenKeyboard) "已开启显示屏幕键盘，不显示独立候选窗与悬浮工具栏" else null
+            CandidateWindowModeOption(options.candidateMode, lockMessage = screenKeyboardNote) { mode ->
+                HardwareKeyboardPreferences.setCandidateMode(context, mode)
+                options = HardwareKeyboardPreferences.read(context)
+            }
+            if (!options.showScreenKeyboard && options.candidateMode == HardwareCandidateMode.FIXED_BOTTOM) {
+                HardwareOption("底部候选", "固定在屏幕底部时，候选栏与屏幕等宽",
+                    options.bottomBar) { save("bottom_bar", it) }
+                BottomCandidatesLegend(options.bottomBar)
+            }
+            HardwareOption("在候选窗显示联想词", "组词候选、联想词和英文补全统一在同一候选窗显示；关闭后联想词在工具栏显示",
+                options.associationInWindow,
+                lockMessage = screenKeyboardNote) { save("association_in_window", it) }
+            HardwareOption("自动避开输入区域", "自动调整位置，避免遮挡正在输入的文字", options.avoidEditor,
+                lockMessage = screenKeyboardNote) { save("avoid_editor", it) }
             Text("悬浮工具栏", style = MaterialTheme.typography.titleMedium)
             // 连接物理键盘时允许始终使用原来的完整屏幕键盘，按物理键也不自动收起（用户 12-10）。
             HardwareOption("显示屏幕键盘", "连接物理键盘时仍使用完整屏幕键盘，不收起为悬浮工具栏", options.showScreenKeyboard) {
                 save("show_screen_keyboard", it)
             }
-            val screenKeyboardNote = if (options.showScreenKeyboard) "已开启显示屏幕键盘，不显示悬浮工具栏" else null
-            // 固定在某一边时，靠边停靠、锁定这两项用不上：置灰写明，存的值不变（用户 11-20 转来的反馈）。
-            // 跟随光标、避开输入区域照样管候选卡：固定的只是工具条，候选跟到正在打字的那一行旁边（用户 11-22）。
             val fixedNote = options.fixedEdge?.let { "工具栏已固定在${it.label}，此选项不可用" }
-            // 工具条可以整个关掉（注音用户 11-29：竖着的工具条放哪都挡内容）。关着时只管工具条的几项置灰，存的值不变；
-            // 联想跟着进候选窗，那一项也置灰。
             val hiddenNote = screenKeyboardNote ?: if (options.showToolbar) null else "工具栏已隐藏，此选项不可用"
             HardwareOption("显示工具栏", "关闭后仅在输入时显示候选窗，快捷键仍可使用", options.showToolbar,
                 lockMessage = screenKeyboardNote) {
@@ -77,29 +93,14 @@ fun HardwareKeyboardSettingsContent(onBack: () -> Unit) {
                 HardwareKeyboardPreferences.setFixedEdge(context, it)
                 options = HardwareKeyboardPreferences.read(context)
             }
-            HardwareOption("候选跟随光标", "在光标旁显示候选窗", options.followCursor,
-                lockMessage = screenKeyboardNote) { save("follow_cursor", it) }
-            // 中文联想、英文补全分别使用自己的设置；隐藏工具栏后不再强锁开启，用户可关闭以彻底不弹联想与英文补全浮窗。
-            HardwareOption("在候选窗显示联想词", "在候选窗中显示联想词和英文补全建议",
-                options.associationInWindow,
-                lockMessage = screenKeyboardNote) { save("association_in_window", it) }
-            HardwareOption("自动避开输入区域", "自动调整位置，避免遮挡正在输入的文字", options.avoidEditor,
-                lockMessage = screenKeyboardNote) { save("avoid_editor", it) }
             HardwareOption("靠边停靠", "将工具栏拖至屏幕边缘时自动停靠", options.dockAtEdge,
                 lockMessage = hiddenNote ?: fixedNote) { save("dock_edge", it) }
-            // 原「底边使用三星式通栏」（用户 11-01 改名「底部候选」）：只在停靠到底边时起作用（HardwareKeyboardToolbar 里
-            // samsungBottomBar && bottomDocked），所以只在开着靠边停靠时显示；存的值不变。
-            if (!options.showScreenKeyboard && options.showToolbar && (options.fixedEdge == null && options.dockAtEdge ||
-                options.fixedEdge == com.kingzcheung.xime.settings.HardwareToolbarEdge.BOTTOM)) {
-                HardwareOption("底部候选", "停靠在屏幕底部时，候选栏与屏幕等宽",
-                    options.bottomBar) { save("bottom_bar", it) }
-                BottomCandidatesLegend(options.bottomBar)
-            }
             HardwareOption("锁定工具栏位置", "锁定后无法拖动工具栏", options.lockPosition,
                 lockMessage = hiddenNote ?: fixedNote) { save("lock_position", it) }
             Text(if (options.lockPosition || options.fixedEdge != null) "长按语言键选择语言。" else "拖动可移动工具栏，长按语言键可选择语言。",
                 style = MaterialTheme.typography.bodyMedium)
             // 浮窗上放哪些按钮（11-27）：展开屏幕键盘、语言键一直在；12-10 对齐 Windows 版收起/展开与自定义快捷符号。
+            // 表情到设置这几个就是屏幕工具栏的按钮，存的键和默认值在按钮表里（HardwareToolbarButtons.kt）。
             Text("工具栏按钮", style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.settingsSearchAnchor("工具栏按钮", bleed = 8.dp, bleedVertical = 4.dp).fillMaxWidth())
             HardwareOption("展开工具栏", "显示全部已启用按钮与自定义符号；也可点工具栏上的 ⋯ / ‹ 切换", options.toolbarExpanded,
@@ -107,15 +108,15 @@ fun HardwareKeyboardSettingsContent(onBack: () -> Unit) {
             HardwareOption("中英文标点", "在工具栏显示 °，/ ., 标点切换按钮", options.toolbarPunctuation,
                 lockMessage = hiddenNote) { save("toolbar_punctuation", it) }
             HardwareOption("表情", "在工具栏显示表情按钮", options.toolbarEmoji,
-                lockMessage = hiddenNote) { save("toolbar_emoji", it) }
+                lockMessage = hiddenNote) { save(HardwareToolbarButton.EMOJI.key, it) }
             HardwareOption("剪贴板", "在工具栏显示剪贴板按钮", options.toolbarClipboard,
-                lockMessage = hiddenNote) { save("toolbar_clipboard", it) }
+                lockMessage = hiddenNote) { save(HardwareToolbarButton.CLIPBOARD.key, it) }
             HardwareOption("语音", "在工具栏显示语音按钮", options.toolbarVoice,
-                lockMessage = hiddenNote) { save("toolbar_voice", it) }
+                lockMessage = hiddenNote) { save(HardwareToolbarButton.VOICE.key, it) }
             HardwareOption("手写", "在工具栏显示手写按钮，可在手写面板切换至公式输入", options.toolbarHandwriting,
-                lockMessage = hiddenNote) { save("toolbar_handwriting", it) }
+                lockMessage = hiddenNote) { save(HardwareToolbarButton.HANDWRITING.key, it) }
             HardwareOption("设置按钮", "在工具栏显示设置齿轮按钮", options.toolbarSettings,
-                lockMessage = hiddenNote) { save("toolbar_settings", it) }
+                lockMessage = hiddenNote) { save(HardwareToolbarButton.SETTINGS.key, it) }
             HardwareCustomSymbolsCard(
                 symbols = options.toolbarSymbols,
                 lockMessage = hiddenNote,
@@ -151,8 +152,46 @@ fun HardwareKeyboardSettingsContent(onBack: () -> Unit) {
 }
 
 /**
+ * 独立候选窗口位置模式：与悬浮工具栏位置彻底解耦。
+ */
+@Composable
+private fun CandidateWindowModeOption(
+    selected: HardwareCandidateMode,
+    lockMessage: String? = null,
+    onSelect: (HardwareCandidateMode) -> Unit,
+) {
+    val detail = when (selected) {
+        HardwareCandidateMode.FOLLOW_CURSOR -> "显示在当前输入位置附近；光标信息缺失时回到候选窗记忆位置，也可直接拖动调节"
+        HardwareCandidateMode.FIXED_BOTTOM -> "始终显示在屏幕底部，不受工具栏位置影响"
+        HardwareCandidateMode.FREE_FLOAT -> "自由拖动候选窗口并独立记忆位置，不受工具栏位置影响"
+        HardwareCandidateMode.FIXED_TOP -> "始终显示在屏幕顶部，不受工具栏位置影响"
+    }
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(
+            Modifier.settingsSearchAnchor("候选窗口位置", bleed = 8.dp, bleedVertical = 4.dp)
+                .fillMaxWidth()
+                .alpha(if (lockMessage == null) 1f else 0.6f)
+                .padding(16.dp),
+        ) {
+            Text("候选窗口位置", style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            lockMessage?.let { SettingsLockNote(it) }
+            SettingsSegmented(
+                options = HardwareCandidateMode.entries,
+                selected = selected,
+                label = { it.label },
+                tag = "hardware-candidate-mode",
+                modifier = Modifier.padding(top = 10.dp),
+                key = { it.key },
+                onSelect = { if (lockMessage == null) onSelect(it) },
+            )
+        }
+    }
+}
+
+/**
  * 浮窗位置：自由拖动（默认，和原来一样），或固定在顶部、底部、左侧、右侧。
- * 固定后工具条贴那一边、不能拖，候选卡贴着工具条出现，不跟光标、不躲输入框。
+ * 固定后工具条贴那一边、不能拖，不影响独立候选窗口的位置模式。
  */
 @Composable
 private fun FloatingBarEdgeOption(selected: com.kingzcheung.xime.settings.HardwareToolbarEdge?,

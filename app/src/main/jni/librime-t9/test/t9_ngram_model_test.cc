@@ -4,6 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <random>
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -135,5 +139,63 @@ TEST_F(NgramModelTest, CompactTrigramIndexSurvivesBlockBoundaries) {
   EXPECT_NEAR(-0.07, model->LogProb3(69, 0, 7), tol);               // trigram under bigram 69
   EXPECT_NEAR(-0.2 + (-0.5 + -3.0), model->LogProb3(69, 0, 8), tol);  // backoff under bigram 69
   EXPECT_NEAR(-0.2 + -0.32, model->LogProb3(30, 31, 32), tol);      // bigram 31→32 stored, no trigram
+}
+// P0 fault injection (12-13): a broken model file must never crash the keyboard. The installer checks the
+// sha256 of every downloaded model, but a file can still be cut short (disk full, killed mid-copy) or have a
+// damaged header. Open() must refuse those files, and the decoder then ranks without the model.
+TEST_F(NgramModelTest, TruncatedOrDamagedFilesAreRefusedWithoutCrashing) {
+  const ModelTables m = TinyModel();
+  cyime_t9_ngram::WriteStats v2, v3;
+  const std::string p2 = (directory / "v2.lm").string(), p3 = (directory / "v3.lm").string();
+  ASSERT_TRUE(cyime_t9_ngram::WriteV2(p2, m, &v2));
+  ASSERT_TRUE(cyime_t9_ngram::WriteV3(p3, m, &v3));
+  for (const std::string& source : {p2, p3}) {
+    std::ifstream in(source, std::ios::binary);
+    const std::string full((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    ASSERT_GT(full.size(), 16u);
+    // Every shorter length, including an empty file.
+    for (size_t length = 0; length < full.size(); ++length) {
+      const std::string cut = (directory / ("cut-" + std::to_string(length) + ".lm")).string();
+      std::ofstream(cut, std::ios::binary).write(full.data(), static_cast<std::streamsize>(length));
+      EXPECT_FALSE(T9NgramModel::Open(cut)) << source << " cut to " << length;
+    }
+    // Random damage to the header: refused or still answering lookups inside the file.
+    std::mt19937 random(1213);
+    for (int round = 0; round < 3000; ++round) {
+      std::string damaged = full;
+      const size_t header = std::min<size_t>(full.size(), 160);
+      for (int flips = 1 + round % 4; flips > 0; --flips)
+        damaged[random() % header] = static_cast<char>(random() & 0xFF);
+      const std::string path = (directory / "damaged.lm").string();
+      std::ofstream(path, std::ios::binary | std::ios::trunc).write(damaged.data(), static_cast<std::streamsize>(damaged.size()));
+      T9NgramModel::ForgetOpened();
+      auto model = T9NgramModel::Open(path);
+      if (model) (void)model->Id("我");
+    }
+  }
+}
+
+TEST_F(NgramModelTest, HeaderCountsThatOverflowTheBoundsCheckAreRefused) {
+  const ModelTables m = TinyModel();
+  cyime_t9_ngram::WriteStats stats;
+  const std::string path = (directory / "v2.lm").string();
+  ASSERT_TRUE(cyime_t9_ngram::WriteV2(path, m, &stats));
+  std::ifstream in(path, std::ios::binary);
+  std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  // hash_capacity = 2^60 is a power of two and 2^60 * sizeof(HashSlot) wraps to 0 in 64 bits:
+  // the old check `offset + capacity * 16 <= size` passed it and lookups read far outside the file.
+  cyime_t9_ngram::Header header;
+  std::memcpy(&header, bytes.data(), sizeof(header));
+  header.hash_capacity = uint64_t{1} << 60;
+  std::memcpy(&bytes[0], &header, sizeof(header));
+  const std::string bad = (directory / "overflow.lm").string();
+  std::ofstream(bad, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  EXPECT_FALSE(T9NgramModel::Open(bad));
+  header.hash_capacity = 8;
+  header.bigrams = ~uint64_t{0};  // bigrams + 1 wraps to 0
+  std::memcpy(&bytes[0], &header, sizeof(header));
+  const std::string bad2 = (directory / "overflow2.lm").string();
+  std::ofstream(bad2, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  EXPECT_FALSE(T9NgramModel::Open(bad2));
 }
 }  // namespace

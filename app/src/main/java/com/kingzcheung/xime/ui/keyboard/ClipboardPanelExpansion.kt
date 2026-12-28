@@ -21,6 +21,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/**
+ * 上拉后停的高度（他 12-13「剪贴板自定义大小 无效」）：存成上拉范围里的比例，1 = 最高，横竖屏、键盘高度变了照比例算。
+ * 剪贴板、拆词页、排列页共用。
+ */
+internal const val CLIPBOARD_PANEL_PULL_KEY = "panel_pull_share"
+
+internal fun clipboardPanelPull(prefs: android.content.SharedPreferences): Float =
+    clipboardPanelShare(prefs.getFloat(CLIPBOARD_PANEL_PULL_KEY, 1f))
+
 internal val LocalClipboardPanelExpansion = staticCompositionLocalOf<ClipboardPanelExpansion?> { null }
 
 internal class ClipboardPanelExpansion(
@@ -37,6 +46,13 @@ internal class ClipboardPanelExpansion(
         private set
     var isInMotion by mutableStateOf(false)
         private set
+    /**
+     * The pulled-up height the user left it at, as a share of the range (1 = highest). Whoever stores it
+     * sets it and [onPullChange]; reopening or the ⋯ menu's 展开 goes back to it.
+     */
+    var pull: Float = 1f
+        set(value) { field = clipboardPanelShare(value) }
+    var onPullChange: ((Float) -> Unit)? = null
     private var motionGeneration = 0L
     private var expandedTarget = false
     private var animation: Job? = null
@@ -53,12 +69,27 @@ internal class ClipboardPanelExpansion(
         drag?.let { height = it.heightAt(screenY) }
     }
 
-    fun finishDrag(cancelled: Boolean = false, velocityY: Float = 0f) {
+    /** [free]: the panel rests where it is let go ([ClipboardPanelBounds.settle]); the list-top pull-down only collapses or not. */
+    fun finishDrag(cancelled: Boolean = false, velocityY: Float = 0f, free: Boolean = true) {
         val finishedDrag = drag ?: return
         drag = null
-        val expand = if (cancelled) expandedTarget else
-            bounds.shouldExpand(height, finishedDrag.startHeight, expandedTarget, velocityY)
-        setExpanded(expand)
+        if (cancelled) {
+            setExpanded(expandedTarget)
+            return
+        }
+        if (!free) {
+            setExpanded(bounds.shouldExpand(height, finishedDrag.startHeight, expandedTarget, velocityY))
+            return
+        }
+        val rest = bounds.settle(height, finishedDrag.startHeight, expandedTarget, velocityY)
+        if (rest != null) {
+            val share = bounds.shareOf(rest)
+            if (share != pull) {
+                pull = share
+                onPullChange?.invoke(pull)
+            }
+        }
+        setExpanded(rest != null)
     }
 
     fun setExpanded(expanded: Boolean) {
@@ -71,7 +102,7 @@ internal class ClipboardPanelExpansion(
         expandedTarget = expanded
         val generation = ++motionGeneration
         animation?.cancel()
-        contentHeight = if (expanded) bounds.expanded else bounds.collapsed
+        contentHeight = if (expanded) bounds.pulled(pull) else bounds.collapsed
         val target = contentHeight.toFloat()
         if (height == target) {
             isInMotion = false
@@ -102,12 +133,18 @@ internal fun rememberClipboardPanelExpansion(
     sessionId: Long,
     bounds: ClipboardPanelBounds,
     expanded: Boolean,
+    pull: Float = 1f,
+    onPullChange: (Float) -> Unit = {},
     onExpandedChange: (Boolean) -> Unit,
 ): ClipboardPanelExpansion? {
     val scope = rememberCoroutineScope()
     val latestChange by rememberUpdatedState(onExpandedChange)
+    val latestPullChange by rememberUpdatedState(onPullChange)
     val panel = remember(enabled, sessionId, bounds) {
-        if (enabled) ClipboardPanelExpansion(bounds, scope) { latestChange(it) } else null
+        if (enabled) ClipboardPanelExpansion(bounds, scope) { latestChange(it) }.also {
+            it.pull = pull
+            it.onPullChange = { share -> latestPullChange(share) }
+        } else null
     }
     DisposableEffect(panel) { onDispose { panel?.dispose() } }
     LaunchedEffect(panel, expanded) {
@@ -215,7 +252,7 @@ internal fun Modifier.clipboardPanelCollapseGesture(enabled: Boolean, atTop: () 
                         }
                     }
                 } finally {
-                    if (dragging) panel.finishDrag(cancelled = !finished, velocityY = velocity.calculateVelocity().y)
+                    if (dragging) panel.finishDrag(cancelled = !finished, velocityY = velocity.calculateVelocity().y, free = false)
                 }
             }
         }

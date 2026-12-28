@@ -9,6 +9,7 @@ private const val XASR_MIN_SAMPLES = 4000
 
 /** Official sherpa-onnx 1.13.8, matching ASRInput. Each recognizer has one owning worker. */
 internal class SherpaSpeechEngine(context: Context, val selection: AsrModelManager.Selection) : LocalSpeechEngine {
+    private val appContext: Context = context.applicationContext ?: context
     private val filesDir: File = context.filesDir
     private val noBackupDir: File = context.noBackupFilesDir
     /** X-ASR 用束搜索带用户词（[VoiceWords]）时的热词串；加载 X-ASR 时定下，空串 = 贪心、无热词（与以前相同）。 */
@@ -20,7 +21,9 @@ internal class SherpaSpeechEngine(context: Context, val selection: AsrModelManag
      * 不加词时与 sherpa-onnx 字错率相同（9.92 / 9.85，对照 6.08 / 5.97，差别是 onnxruntime 版本间的近似平局）。
      */
     private val ctcSenseVoice = selection.recognitionLanguage == "zh" && selection.secondDir != null &&
-        !SpeechModelCatalog.isJapaneseZipformer(selection.mode) && VoiceWords.forFiles(filesDir).isNotEmpty()
+        !SpeechModelCatalog.isJapaneseZipformer(selection.mode) &&
+        // 有流式首遍时也走这条路：二次校正要每帧概率做声音证据（[EvidenceFusion]，speech-arch-1214）。
+        (selection.first != null || VoiceWords.forFiles(filesDir).isNotEmpty())
     private var senseVoiceCtc: SenseVoiceCtc? = null
     private var ctcWords: List<VoiceWords.Word>? = null
     private var ctcSearch: CtcHotwordSearch? = null
@@ -273,6 +276,75 @@ internal class SherpaSpeechEngine(context: Context, val selection: AsrModelManag
             hotwordsScore = VoiceWords.CELL_SCORE))
     }
     private fun ctc(): SenseVoiceCtc = senseVoiceCtc ?: SenseVoiceCtc(checkNotNull(selection.secondDir)).also { senseVoiceCtc = it }
+
+    /** 逐处融合的判定模型和调度表（assets/speech/，两端共用）。 */
+    private val fusionModel by lazy { FusionModel.load(appContext) }
+    private val policy by lazy { SpeechPolicy.load(appContext) }
+    private val firstModel get() = SpeechPlanner.policyId(selection.first?.id)
+
+    /**
+     * 二次校正逐处融合（[EvidenceFusion]，speech-arch-1214）：第二遍照常解码（有用户词时用户词在解码里加分，这是真的
+     * 解码热词，跟着声音一起打分），再和首遍 [first] 每一处分歧交给判定模型。用户词所在位置不再无条件保护。
+     * 调度表里这一对（首遍>SenseVoice）实测融合不更好时直接用第二遍。只在中文、有流式首遍、SenseVoice 由 onnxruntime
+     * 跑时可用；整句定稿交给 X-ASR 时（[punctuated] 且已下载）返回 null，调用方照旧 [refine] / [refinePunctuated]。
+     */
+    override fun refineAgainst(samples: FloatArray, first: String, punctuated: Boolean): String? {
+        if (japanese || !ctcSenseVoice || online == null) return null
+        if (punctuated && selection.finalizerDir != null) return null
+        val sv = ctc()
+        val r = sv.run(samples)
+        val words = VoiceWords.forFiles(filesDir)
+        val ids = if (words.isEmpty()) greedy(r.frames) else {
+            val search = ctcSearch?.takeIf { ctcWords === words } ?: CtcHotwordSearch(words.mapNotNull { w ->
+                sv.encode(w.text)?.let { it to if (w.user) VoiceWords.SV_USER_LAMBDA else VoiceWords.SV_CELL_LAMBDA }
+            }).also { ctcSearch = it; ctcWords = words }
+            search.search(r.frames, SenseVoiceCtc.BLANK)
+        }
+        val second = sv.text(ids)
+        return cleanSenseVoiceText(fuseWith(first, second, r.frames, sv, samples.size), r.lang, keepMarks = punctuated)
+    }
+
+    /** 首遍 [first] 与 SenseVoice 结果 [second] 逐处融合；调度表说这一对不融合（或这种语言没测过）时原样返回 [second]。 */
+    private fun fuseWith(first: String, second: String, frames: List<CtcHotwordSearch.Frame>, sv: SenseVoiceCtc, samples: Int): String {
+        val model = firstModel ?: return second
+        // 只在调度表里这种语言、这一对实测融合更好时才融合（现在只有中文有实测）；否则直接用第二遍。
+        val language = SpeechPlanner.spoken(selection.recognitionLanguage)
+        if (policy.pair(language, model, SpeechPlanner.ACOUSTIC_SCORER)?.fuse != true || frames.isEmpty()) return second
+        val startedAt = System.nanoTime()
+        val scorer = CtcScorer(frames, SenseVoiceCtc.BLANK)
+        val decision = EvidenceFusion.fuse(fusionModel, first, second, model, SpeechPlanner.ACOUSTIC_SCORER,
+            samples / 16000.0) { text -> sv.encodeText(text)?.let(scorer::logLikelihood) }
+        android.util.Log.i("CyIME-AsrFusion", "regions=${decision.regions} keptFirst=${decision.keptFirst} " +
+            "frames=${frames.size} ms=${(System.nanoTime() - startedAt) / 1_000_000}")
+        return decision.text
+    }
+
+    /**
+     * 字幕一句说完：SenseVoice 贪心结果与流式预览 [preview] 逐处融合（与听写同一个判定模型）。
+     * 做不了（没有流式、不是中文 CTC）时返回 null，调用方照旧 [refineRich]。
+     */
+    override fun refineRichAgainst(samples: FloatArray, preview: String): RichTranscript? {
+        if (japanese || !ctcSenseVoice || online == null || preview.isBlank()) return null
+        val sv = ctc()
+        val r = sv.run(samples)
+        val ids = ArrayList<Int>(); val times = ArrayList<Float>(); var prev = -1
+        r.frames.forEachIndexed { t, f ->
+            val id = f.ids[0]
+            if (id != prev && id != SenseVoiceCtc.BLANK) { ids.add(id); times.add(t * 0.06f) }
+            prev = id
+        }
+        val second = sv.text(ids.toIntArray())
+        val fused = fuseWith(preview, second, r.frames, sv, samples.size)
+        // 逐字时间只描述 SenseVoice 自己的文字；融合换回了首遍的字时不带时间。
+        return if (fused == second) RichTranscript(second, r.lang, r.event, Array(ids.size) { sv.tokens[ids[it]] }, times.toFloatArray())
+            else RichTranscript(fused, r.lang, r.event)
+    }
+
+    private fun greedy(frames: List<CtcHotwordSearch.Frame>): IntArray {
+        val ids = ArrayList<Int>(); var prev = -1
+        for (f in frames) { val id = f.ids[0]; if (id != prev && id != SenseVoiceCtc.BLANK) ids.add(id); prev = id }
+        return ids.toIntArray()
+    }
 
     /** [words]：给用户词加分（听写）；false 为贪心（字幕），与 sherpa-onnx 的 SenseVoice 输出同形：文字、语种、事件、token 与起始秒数。 */
     private fun decodeCtc(samples: FloatArray, words: Boolean): RichTranscript {

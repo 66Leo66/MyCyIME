@@ -132,7 +132,7 @@ void T9ScriptOptions::LoadT9Options(Config* config, Context* context) {
     // 默默地 for momodi because 的 is also read di (目的).
     string readings;
     if (config->GetString("t9/reading_table", &readings) && !readings.empty()) {
-      t9_readings_ = T9LoadReadings(T9ResolveOnce("t9_readings", ".txt", readings));
+      t9_readings_ = T9LoadReadings(T9DeployedPath(readings + ".txt"));
     }
   }
   // t9/model_sentences: the joint decoder runs beside the sentence rescoring and needs its settings too. A translation
@@ -176,10 +176,14 @@ void T9ScriptOptions::LoadT9Options(Config* config, Context* context) {
     }
     config->GetDouble("t9/ngram_user_weight", &t9_ngram_user_weight_);
     config->GetDouble("t9/ngram_user_input_weight", &t9_ngram_user_input_weight_);
+    config->GetDouble("t9/learned_evidence_prior", &t9_learned_evidence_prior_);
+    config->GetDouble("t9/learned_evidence_share", &t9_learned_evidence_share_);
+    config->GetDouble("t9/learned_code_prior", &t9_learned_code_prior_);
     config->GetDouble("t9/ngram_dictionary_prior", &t9_ngram_dictionary_prior_);
     config->GetDouble("t9/whole_word_weight_margin", &t9_whole_word_weight_margin_);
     config->GetBool("t9/ngram_sentence_start", &t9_ngram_sentence_start_);
     config->GetDouble("t9/ngram_eos_weight", &t9_ngram_eos_weight_);
+    config->GetDouble("t9/pause_eos_weight", &t9_pause_eos_weight_);
     config->GetDouble("t9/particle_eos_weight", &t9_particle_eos_weight_);
     config->GetBool("t9/particle_bigram_after_start", &t9_particle_bigram_after_start_);
     config->GetDouble("t9/particle_alternative_margin", &t9_particle_alternative_margin_);
@@ -227,6 +231,10 @@ void T9ScriptOptions::LoadT9Options(Config* config, Context* context) {
     }
     if (!model_sentences) T9SetGrammarStatus(t9_gram_db_ != nullptr || t9_ngram_ != nullptr);
   }
+}
+
+string T9ScriptOptions::T9DeployedPath(const string& file) {
+  return (Service::instance().deployer().shared_data_dir / file).string();
 }
 
 string T9ScriptOptions::T9ResolveOnce(const char* type_name, const char* suffix, const string& name) {

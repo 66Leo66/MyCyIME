@@ -357,6 +357,18 @@ private fun YamlEditor(file: File, onDeleted: () -> Unit, onBack: () -> Unit) {
         Thread { runCatching { KeysConfigHelper.loadConfig(appContext) } }.start()
     }
 
+    // A82：安装包自带的文件，说清改了以后什么时候会换成新版、长期改法写哪份补丁文件、怎么要回原版。
+    val bundledPatchFile = remember(file) {
+        val rimeDir = File(context.filesDir, "rime").canonicalFile
+        val relative = runCatching { file.canonicalFile.relativeTo(rimeDir).invariantSeparatorsPath }.getOrNull()
+        val manifest = runCatching {
+            context.assets.open("rime-bundled-manifest.tsv").bufferedReader().use { it.readText() }
+        }.getOrNull()
+        if (relative == null || relative.startsWith("..") || manifest == null ||
+            !com.kingzcheung.xime.settings.BundledRimeSync.isBundled(manifest, relative)) null
+        else com.kingzcheung.xime.settings.BundledRimeSync.customFileFor(relative).orEmpty()
+    }
+
     val initialContent = remember(file) {
         try {
             val text = file.readText(Charsets.UTF_8)
@@ -503,35 +515,50 @@ private fun YamlEditor(file: File, onDeleted: () -> Unit, onBack: () -> Unit) {
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    CodeEditor(ctx).apply {
-                        editable = isEditing
-                        typefaceText = Typeface.MONOSPACE
-                        setText(initialContent)
-                        setTextSize(12f)
-                        tabWidth = 4
-                        isLineNumberEnabled = true
-                        isWordwrap = false
-                        isHighlightCurrentLine = false
-                        nonPrintablePaintingFlags = 0
-                        getComponent(Magnifier::class.java).setEnabled(false)
-
-                        if (textmateReady) {
-                            colorScheme = TextMateColorScheme.create(ThemeRegistry.getInstance())
-                            setEditorLanguage(TextMateLanguage.create("source.yaml", false))
-                        }
-
-                        subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
-                            textLength = text.toString().length
-                            isModified = text.toString() != initialContent
-                        }
-
-                        editor = this
+            Column(Modifier.fillMaxSize()) {
+                if (bundledPatchFile != null) {
+                    Column(
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text("安装包自带的文件：改了会一直保留，只有新版本改了这份文件时才换成新版，你改的那份先备份。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        if (bundledPatchFile.isNotEmpty()) Text("长期改法：写进 $bundledPatchFile（patch:），版本更新也不受影响。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text("要回原版：删掉这份文件，再点「重新部署(修复)」。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        CodeEditor(ctx).apply {
+                            editable = isEditing
+                            typefaceText = Typeface.MONOSPACE
+                            setText(initialContent)
+                            setTextSize(12f)
+                            tabWidth = 4
+                            isLineNumberEnabled = true
+                            isWordwrap = false
+                            isHighlightCurrentLine = false
+                            nonPrintablePaintingFlags = 0
+                            getComponent(Magnifier::class.java).setEnabled(false)
+
+                            if (textmateReady) {
+                                colorScheme = TextMateColorScheme.create(ThemeRegistry.getInstance())
+                                setEditorLanguage(TextMateLanguage.create("source.yaml", false))
+                            }
+
+                            subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
+                                textLength = text.toString().length
+                                isModified = text.toString() != initialContent
+                            }
+
+                            editor = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            }
         }
     }
 }

@@ -5,17 +5,31 @@ models:
     name: 整句模型
     category: candidate
     versions:
-      - version: v10d
-        date: "2026-11-29"
-        changelog: 用新语料（聊天、评论、弹幕）重新训练，流行说法、B站这类中英混合词和一些口语句式更准；比上一版小约 20 MB
-        size: 181.3 MB
+      # 1.16.11 起内置这一版（同一个 v10d 词组模型 + 6 层重排）。不要再列只有 .lm 的 v10d：
+      # 1.16.11 会把它排到最前面当新版，Wi-Fi 下自动换掉，重排就没了（12-13）。
+      - version: v10d-dr5pro
+        date: "2026-12-10"
+        changelog: v10d 词组模型配 6 层树注意力重排，九键、14 键、26 键与双拼整句首选更准
+        size: 197.6 MB
         files:
           - name: t9_ngram.lm
-            url: "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/sentence-model-v10d.lm"
+            url: "https://github.com/Cyletix/CyIME/releases/download/models/t9_ngram-model-v10d-p1e-08.c3.lm"
             sha256: "1e213c5513247a14eac69d4c18e1d14838caba7700840ffbf8ada6635e8ce751"
             sizeBytes: 190158296
             mirrors:
-              - "https://github.com/Cyletix/CyIME/releases/download/models/sentence-model-v10d.lm"
+              - "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_ngram-model-v10d-p1e-08.c3.lm"
+          - name: t9_rerank.vocab
+            url: "https://github.com/Cyletix/CyIME/releases/download/models/t9_rerank-v1.vocab"
+            sha256: "19dcc77a208c458ef8a17593e642fb2ab560e6f2bbbef6f3190acbcb7826da43"
+            sizeBytes: 32005
+            mirrors:
+              - "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_rerank-v1.vocab"
+          - name: t9_rerank.onnx
+            url: "https://github.com/Cyletix/CyIME/releases/download/models/t9_rerank-dr5-pro.onnx"
+            sha256: "2755e269e578482e6c826a7d9e2316e50782d966ed150d234e69df1418110a06"
+            sizeBytes: 17021836
+            mirrors:
+              - "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/t9_rerank-dr5-pro.onnx"
   - id: ochwpro
     name: 手写模型
     category: handwriting

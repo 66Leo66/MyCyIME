@@ -67,8 +67,7 @@ private fun updateSubtitle(state: AppUpdateState): String {
         }
         is AppUpdateState.Available -> state.release.asset?.let { asset ->
             "${state.release.version} ${editionName(asset)} ${formatModelMegabytes(asset.sizeBytes)}，点击查看更新内容"
-        } ?: if (AppUpdater.privateBuild) "${state.release.version} 已发布，点击查看发布页"
-        else "${state.release.version} 暂无适用于此设备的安装包，点击查看发布页"
+        } ?: "${state.release.version} 暂无适用于此设备的安装包，点击查看发布页"
         is AppUpdateState.Downloading -> {
             val total = if (state.total > 0) " / ${formatModelMegabytes(state.total)}" else ""
             "正在下载 ${state.release.version}${state.release.asset?.let { " " + editionName(it) }.orEmpty()}：${formatModelMegabytes(state.downloaded)}$total，点击暂停"

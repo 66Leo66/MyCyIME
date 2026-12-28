@@ -40,8 +40,7 @@ internal fun VisualStylePicker(selected: VisualStyle, onSelect: (VisualStyle) ->
     val keyboard = LocalKeyboardPalette.current
     val keyRadius = KeysConfigHelper.getKeyboardKeyConfig().cornerRadius.dp
     Column(Modifier.settingsSearchAnchor("视觉样式", bleed = 6.dp, bleedVertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("视觉样式", style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary)
+        SettingsGroupTitle("视觉样式")
         Text("只改材质，颜色跟随主题。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         VisualStyle.offered.chunked(2).forEach { row ->
@@ -101,8 +100,7 @@ internal fun KeyShapePicker(selected: KeyShape, onSelect: (KeyShape) -> Unit) {
     var position by remember(selected) { mutableFloatStateOf(stops.indexOf(selected).coerceAtLeast(0).toFloat()) }
     val shown = stops[position.roundToInt().coerceIn(0, stops.lastIndex)]
     Column(Modifier.settingsSearchAnchor("按键形状", bleed = 6.dp, bleedVertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("按键形状：${shown.title}", style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary)
+        SettingsGroupTitle("按键形状：${shown.title}")
         Text("所有布局的按键一起改。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val palette = MaterialTheme.colorScheme

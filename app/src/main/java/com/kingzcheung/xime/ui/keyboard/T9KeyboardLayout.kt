@@ -239,6 +239,20 @@ private fun T9KeyboardSwipeOverlay(
     val glide = input.t9GlideActive
     val glideKeys = remember(glide, controller, uiState.inputProfile) { if (glide) mutableMapOf<Char, Rect>() else null }
     val trail = remember(glideKeys, controller) { GlideTrail() }
+    // 九键也按键的实际位置交邻键表（12-14：所有布局纠错都按实际距离）。只在九键拼音、「九键打字时纠错」开着时交，
+    // 关着交空的，引擎照旧不纠；量不齐八个键时引擎用方案里的 3×3 表。
+    val t9NeighborCorrection = input.t9TypingCorrection &&
+        uiState.inputProfile.language == com.kingzcheung.xime.settings.InputLanguage.CHINESE &&
+        uiState.inputProfile.scheme == com.kingzcheung.xime.settings.InputScheme.PINYIN
+    val t9KeyNeighbors = remember(t9NeighborCorrection, controller, uiState.currentSchemaId) {
+        if (!t9NeighborCorrection) null else com.kingzcheung.xime.keyboard.NineKeyNeighbors { encoded ->
+            callbacks.onLetterNeighbors?.invoke(uiState.currentSchemaId, encoded)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(t9KeyNeighbors) {
+        callbacks.onLetterNeighbors?.invoke(uiState.currentSchemaId, "")
+        onDispose { }
+    }
     val glideScope = rememberCoroutineScope()
     val glideContext = LocalContext.current.applicationContext
     // 全拼、双拼九键按词表比对整条线（别的用户 11-03：路过的键都算进去，正确率低）；其他九键方案只取起点、拐弯和终点。
@@ -327,6 +341,7 @@ private fun T9KeyboardSwipeOverlay(
 
     CompositionLocalProvider(LocalKeyCornerRadius provides keyCornerRadius, LocalLongPressMenuKeyboard provides longPressMenuKeyboard,
         LocalT9GlideKeys provides glideKeys,
+        LocalT9KeyNeighbors provides t9KeyNeighbors,
         LocalKeyGapLight provides gapLight) {
     Box(
         modifier = modifier
@@ -552,8 +567,11 @@ private fun T9KeyboardContent(
 
     // 设置 › 九键手势 里给数字键设的动作（#297），盖过 xime.yaml 里下方角标那一滑；仅九键滑行/拂动或当前正在组词划笔画时让位。
     val t9Prefs = LocalKeyboardInputPreferences.current
-    val t9StrokeSlideOwnsDrag = LocalStrokeAssistSlideActive.current == true
-    val t9SwipeBindings = if (LocalT9GlideKeys.current != null || t9Prefs.t9FlickLettersActive || t9StrokeSlideOwnsDrag) {
+    // 角标 + 笔画一起开时不让：打拼音时那一笔由外层笔画手势先接走，不读 LocalStrokeAssistSlideActive
+    // （它跟着「在不在组词」变，读了每个词首、每次上屏整张九键重组）。
+    // 九键的键上滑动没开角标（12-13 按键盘选，见 KeySlides）时，自定义的上下滑动作也让出。
+    val t9SwipeBindings = if (LocalT9GlideKeys.current != null || t9Prefs.t9FlickLettersActive ||
+        t9Prefs.cornersOnLongPress) {
         emptyMap()
     } else t9Prefs.t9Swipes
     val t9SwipeAction = LocalKeyboardInputActions.current.onLetterSwipeAction
@@ -617,8 +635,9 @@ private fun T9KeyboardContent(
                 // 空闲态符号列表来自 xime.yaml keyboard.t9.side_symbols（可自定义，>4 滚动）
                 val configVersion by KeysConfigHelper.configVersion.collectAsState()
                 val customSymbols = LocalKeyboardInputPreferences.current.symbolsFor(SideSymbolTarget.T9)
+                val fullWidth = LocalKeyboardPunctuation.current?.full ?: true
                 val t9SideSymbols = customSymbols
-                    ?: remember(configVersion) { KeysConfigHelper.getT9SideSymbols() }
+                    ?: remember(configVersion, fullWidth) { SideSymbolTarget.T9.defaults(fullWidth) }
                 val displayItems: List<String> = if (showCandidates) {
                     // 相近读音不再加 ≈，改下划线和浅色（T9CandidateItem.approximate，用户 11-13）。
                     currentFirstOptions.map { it.label }
@@ -712,7 +731,7 @@ private fun T9KeyboardContent(
                 NineKeyButton(
                     swipes = swipesFor("1"),
 
-                    digit = "1", letters = "分词", flickDigitLongPress = true,
+                    digit = "1", letters = "分词", flickDigitLongPress = true, isTypingKey = true,
                     ctrlShortcutLetter = com.kingzcheung.xime.keyboard.CtrlShortcuts.t9Letter('1'),
                     onSwipeStateChange = onSwipeStateChange,
                     onClick = {
@@ -849,7 +868,8 @@ private fun T9KeyboardContent(
                     }
                 }
                 T9SpaceKey(
-                    schemaName = "拼音", isSttEnabled = uiState.isSttEnabled,
+                    // 12-17 起九键空格也写布局名（和 26 键、14 键、笔画同一个）：原来写死「拼音」，换布局闪示和关了淡出都看不出是哪个布局。
+                    schemaName = uiState.schemaName, isSttEnabled = uiState.isSttEnabled,
                     voiceSticky = uiState.voiceSticky,
                     onSwipeUp = if (spaceUpZero && !typing) ({ commitDirect("0") }) else null,
                     // 开着就一直写 0 角标（打字时上滑不接，角标照旧在，和别的键角标一样不随状态闪）。
@@ -1186,6 +1206,7 @@ internal fun T9DigitKey(
     // 九键拂动：左上右下依次为各字母，点按仍是九键输入，数字（原上滑动作）改为长按。
     val flick = inputPreferences.t9FlickLettersActive && currentOnLongPressSelect != null
     val glideKeys = LocalT9GlideKeys.current
+    val keyNeighbors = LocalT9KeyNeighbors.current
     val dragSpace = LocalKeyDragSpace.current
 
     SwipeableKeyButton(
@@ -1195,8 +1216,10 @@ internal fun T9DigitKey(
         backgroundColor = backgroundColor,
         textColor = textColor,
         fontSize = fontSize,
-        modifier = if (glideKeys == null) modifier else modifier.onGloballyPositioned {
-            glideKeys[digit.single()] = dragSpace.bounds(it)
+        modifier = if (glideKeys == null && keyNeighbors == null) modifier else modifier.onGloballyPositioned {
+            val bounds = dragSpace.bounds(it)
+            glideKeys?.set(digit.single(), bounds)
+            keyNeighbors?.place(digit.single(), com.kingzcheung.xime.keyboard.LetterKeyRect(bounds.left, bounds.top, bounds.width, bounds.height))
         },
         onPress = { currentOnPress?.invoke() },
         // 九键开启滑行或选了「滑动＋字母气泡」时弹「大写 数字 小写」一排（中间数字默认选中，松手触发）；
@@ -1385,9 +1408,10 @@ internal fun NineKeyButton(
     ctrlShortcutLetter: Char? = null,
     isTypingKey: Boolean = false,
 ) {
+    val prefs = LocalKeyboardInputPreferences.current
     val digitLongPress = swipes.onSwipeUp.takeIf {
         flickDigitLongPress && digit.isNotEmpty() &&
-            (LocalKeyboardInputPreferences.current.t9FlickLettersActive || LocalT9GlideKeys.current != null)
+            (prefs.t9FlickLettersActive || LocalT9GlideKeys.current != null || prefs.letterLongPressMenu)
     }
     SwipeableKeyButton(
         text = letters,

@@ -346,6 +346,11 @@ object ModelManager {
     }
 
     fun deleteModel(context: Context, model: ModelInfo): Boolean {
+        // 轻量版最后一档整句模型不能删（12-14 他）：哪条路来删都在这里挡住，只能下别的档替换。
+        if (SentenceModelGuarantee.blocksDelete(context, model.id)) {
+            FileLogger.i(TAG, "${model.id} 是手机上唯一的整句模型，不删；要换请下载别的档")
+            return false
+        }
         val guard = installGuards.getOrPut(model.id) { ModelInstallGuard() }
         return guard.delete {
             if (model.category == ModelCategory.CANDIDATE && !CandidateModelAssets.removeRuntimeCopy(context, model)) return@delete false

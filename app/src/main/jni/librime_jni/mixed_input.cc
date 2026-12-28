@@ -108,11 +108,10 @@ class Lexicon {
     return lexicon;
   }
   void EnsureLoaded() {
-    const auto& deployer = Service::instance().deployer();
-    const std::string shared = deployer.shared_data_dir.string(), user = deployer.user_data_dir.string();
-    if (loaded_ && shared == shared_ && user == user_) return;
+    // Word tables of the deployed set in use (RimePaths.active), never the files being edited.
+    const std::string shared = Service::instance().deployer().shared_data_dir.string();
+    if (loaded_ && shared == shared_) return;
     shared_ = shared;
-    user_ = user;
     loaded_ = true;
     nodes_.assign(1, Node());
     words_.clear();
@@ -160,7 +159,6 @@ class Lexicon {
   template <class F>
   void ReadDict(const std::string& name, F&& add) {
     std::ifstream in(shared_ + "/" + name);
-    if (!in) in.open(user_ + "/" + name);
     if (!in) return;
     std::string line;
     bool body = false;
@@ -196,7 +194,7 @@ class Lexicon {
   }
 
   bool loaded_ = false;
-  std::string shared_, user_;
+  std::string shared_;
   std::vector<Node> nodes_;
   std::vector<Word> words_;
 };

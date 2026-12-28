@@ -179,6 +179,8 @@ fun SpeechToTextSettingsContent(
                 }
             }
 
+            TranscribeSettingsEntry()
+
             // 模型名（Paraformer、SenseVoice…）多数人看不懂：先给一个按手机和用法自动选好的入口。
             SettingsSection(title = "不知道怎么选") {
                 SettingsItem(icon = Icons.TwoTone.Tune, title = "按设备推荐配置",

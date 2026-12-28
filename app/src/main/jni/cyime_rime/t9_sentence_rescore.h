@@ -72,7 +72,10 @@ void T9RescoreSentences(const T9ScriptQuery& q, const T9NgramModel* ngram, bool 
                         const deque<an<Sentence>>* built = nullptr, double built_rime_weight = 0.0,
                         bool* stray_decided = nullptr, const vector<int>* built_fuzzy = nullptr,
                         double fuzzy_penalty = 0.0, const string& left_context = string(),
-                        double context_weight = 0.0, const T9KvRescoreOptions* kv_opts = nullptr);
+                        double context_weight = 0.0, const T9KvRescoreOptions* kv_opts = nullptr,
+                        double eos_weight = 0.0);
+// `eos_weight` (t9/pause_eos_weight, given only after a pause): every sentence's score also gets that weight of
+// ln P(</s> | its last two words), the input being most likely typed to its end then.
 
 // 14-key: a whole-input word read through the initial of the final merged key (都是 for DOUA, the A key read
 // as s) normally follows the sentence of the typed letters (都啊). With the word model it goes first when its

@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -46,6 +47,8 @@ internal fun Modifier.handwritingInk(
     /** 笔在板上移动：是否在擦、速度（px/ms）；笔抬起时回调 [onPenLifted]。手指不回调。 */
     onPenMotion: (erasing: Boolean, speed: Float) -> Unit = { _, _ -> },
     onPenLifted: () -> Unit = {},
+    /** 擦除时的笔尖坐标，抬起或非擦除时回调 null，供画布显示实时橡皮圆圈。 */
+    onEraserPosition: (Offset?) -> Unit = {},
 ): Modifier = this
     .pointerInput(presence) {
         // 只观察不消费：悬停事件也要记下笔的存在。
@@ -75,8 +78,10 @@ internal fun Modifier.handwritingInk(
 
             fun erase(points: List<StrokePoint>) {
                 if (points.isEmpty()) return
+                val last = points.last()
+                onEraserPosition(Offset(last.x, last.y))
                 if (session.erase(points, eraserRadiusPx, lastErase)) onErased()
-                lastErase = points.last()
+                lastErase = last
             }
 
             fun inside(p: StrokePoint) = p.x >= 0 && p.y >= 0 && p.x < size.width && p.y < size.height
@@ -88,13 +93,18 @@ internal fun Modifier.handwritingInk(
                 lastPressure = change.pressure
                 val point = samples(change).last()
                 lastErase = null
-                if (erasing) erase(listOf(point)) else token = session.begin(point)
+                if (erasing) erase(listOf(point)) else {
+                    onEraserPosition(null)
+                    token = session.begin(point)
+                }
             }
 
             fun stopWriting(cancelled: Boolean) {
                 if (active != null && !erasing) session.end(token, cancelled)
                 if (active != null) onPenLifted()
+                if (erasing) onEraserPosition(null)
                 active = null
+                erasing = false
             }
 
             start(first, currentEvent)
@@ -102,6 +112,7 @@ internal fun Modifier.handwritingInk(
             try {
                 while (true) {
                     val event = awaitPointerEvent()
+                    val btnState = event.motionEvent?.buttonState ?: 0
                     // 手掌先按住时，笔落下立刻接管；手掌那一笔作废。
                     val pen = event.changes.firstOrNull { it.changedToDown() && it.type.isPen() && it.id != active }
                     val current = event.changes.firstOrNull { it.id == active }
@@ -113,6 +124,12 @@ internal fun Modifier.handwritingInk(
                     }
                     event.changes.firstOrNull { it.id == active }?.let { change ->
                         val points = samples(change).filter(::inside)
+                        // 书写中途按下 S Pen 侧键：立即作废当前误画并切入橡皮擦除
+                        if (!erasing && change.pressed && isErasing(change.type, btnState)) {
+                            session.end(token, cancelled = true)
+                            erasing = true
+                            lastErase = null
+                        }
                         if (change.pressed) reportMotion(change)
                         if (erasing) erase(points) else session.moveAll(token, points)
                         if (!change.pressed) stopWriting(cancelled = false)

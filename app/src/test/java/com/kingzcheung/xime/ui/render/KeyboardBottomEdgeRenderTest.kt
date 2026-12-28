@@ -116,9 +116,10 @@ class KeyboardBottomEdgeRenderTest {
             val buttons = listOf("delete", "emoji", "kaomoji", "enter").map { bounds("expression-$it") }
             assertTrue(buttons.all { it.left >= grid.right && it.left >= bar.right && it.width > 0 })
             assertTrue(buttons.zipWithNext().all { (a, b) -> a.bottom <= b.top && a.left == b.left })
-            assertEquals(grid.top, buttons.first().top, 1f)
-            assertEquals(grid.bottom, bar.top, 1f)
-            assertEquals(bar.bottom, buttons.last().bottom, 1f)
+            // 表情从上面工具栏打开：分类栏在上面，和右列第一个键齐顶；内容在下面，和回车齐底（他 12-13）。
+            assertEquals(bar.top, buttons.first().top, 1f)
+            assertEquals(bar.bottom, grid.top, 1f)
+            assertEquals(grid.bottom, buttons.last().bottom, 1f)
         }
         checkLayout("emoji-pages")
         rule.onNodeWithTag("expression-enter").performTouchInput { click() }
@@ -151,6 +152,94 @@ class KeyboardBottomEdgeRenderTest {
         rule.runOnIdle { height.intValue = 164 }
         checkLayout("emoji-pages")
         save("emoji-short", "emoji-test")
+    }
+
+    @Test fun emojiModeSelectionStandsOutFromFunctionKeysAcrossThemes() {
+        val app = rule.activity.application
+        AppFonts.initialize(app)
+        val recent = com.kingzcheung.xime.data.RecentUsageStore
+        "😄 😃 😀 😁 😆 😅 😂 🤣 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨"
+            .split(" ").forEach { recent.record(app, recent.KEY_RECENT_EMOJIS, it) }
+        val pureBlack = com.kingzcheung.xime.ui.theme.PureBlackTheme.create()
+        val softBlue = com.kingzcheung.xime.ui.theme.SoftBlueTheme.create()
+        val schemeState = mutableStateOf(pureBlack)
+        val darkState = mutableStateOf(true)
+        val glassState = mutableStateOf(false)
+        rule.setContent {
+            val scheme = schemeState.value
+            val dark = darkState.value
+            val bg = if (dark) scheme.keyboardBgDark else scheme.keyboardBgLight
+            val keyBg = if (dark) scheme.keyBgDark else scheme.keyBgLight
+            val fnBg = if (dark) scheme.specialKeyDark else scheme.specialKeyLight
+            val fnFg = if (dark) (scheme.specialKeyTextColorDark ?: Color.White)
+                else (scheme.specialKeyTextColorLight ?: scheme.keyTextColorLight)
+            val txt = if (dark) scheme.keyTextColorDark else scheme.keyTextColorLight
+            val accent = if (dark) scheme.accentDark else scheme.accentLight
+            val glass = com.kingzcheung.xime.settings.FrostedGlassConfig.defaults(dark, glassState.value)
+            val palette = com.kingzcheung.xime.ui.theme.KeyboardPalette(
+                background = bg, key = keyBg, text = txt, accent = accent,
+                function = fnBg, functionText = fnFg, enter = fnBg,
+                candidateText = txt, selectedText = accent, surface = bg,
+            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.kingzcheung.xime.ui.theme.LocalKeyboardPalette provides palette,
+                com.kingzcheung.xime.ui.keyboard.LocalKeyboardInputPreferences provides
+                    com.kingzcheung.xime.ui.keyboard.KeyboardInputPreferences(frostedGlass = glass),
+            ) {
+                com.kingzcheung.xime.ui.keyboard.EmojiKeyboardLayout(
+                    onEmojiSelect = {}, onBack = {}, onOpenSearch = {},
+                    backgroundColor = bg, textColor = txt, accentColor = accent,
+                    keyBgColor = keyBg, specialKeyBackgroundColor = fnBg, specialKeyTextColor = fnFg,
+                    modifier = Modifier.size(360.dp, 228.dp).testTag("emoji-theme-test"),
+                )
+            }
+        }
+        fun cornerFill(bitmap: Bitmap, tag: String): Int {
+            val r = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
+            return bitmap.getPixel((r.left + 8f).roundToInt(), (r.top + 8f).roundToInt())
+        }
+        fun channelDiff(a: Int, b: Int): Int = maxOf(
+            kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)),
+            kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)),
+            kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b)),
+        )
+        // 纯黑深色：默认 Emoji 选中（亮底黑字），颜文字与上下删除/回车同为功能键深灰，不再混淆。
+        rule.waitForIdle()
+        val darkEmojiBmp = captureWindow()
+        val delPx = cornerFill(darkEmojiBmp, "expression-delete")
+        val emojiPx = cornerFill(darkEmojiBmp, "expression-emoji")
+        val kaomojiPx = cornerFill(darkEmojiBmp, "expression-kaomoji")
+        assertTrue("未选中的颜文字键应与删除功能键同底色", channelDiff(kaomojiPx, delPx) <= 4)
+        assertTrue("选中的 Emoji 键应与功能键明显拉开", channelDiff(emojiPx, delPx) >= 120)
+        assertTrue("选中的 Emoji 键应与未选中颜文字键明显拉开", channelDiff(emojiPx, kaomojiPx) >= 120)
+        save("emoji-mode-pure-black-dark-emoji", "emoji-theme-test")
+
+        // 切到颜文字：高亮反转到颜文字键，Emoji 回到功能键底色。
+        rule.onNodeWithTag("expression-kaomoji").performTouchInput { click() }
+        rule.waitForIdle()
+        val darkKaomojiBmp = captureWindow()
+        assertTrue("切走后 Emoji 键回到功能键底色",
+            channelDiff(cornerFill(darkKaomojiBmp, "expression-emoji"), cornerFill(darkKaomojiBmp, "expression-delete")) <= 4)
+        assertTrue("选中后的颜文字键应与功能键明显拉开",
+            channelDiff(cornerFill(darkKaomojiBmp, "expression-kaomoji"), cornerFill(darkKaomojiBmp, "expression-delete")) >= 120)
+        save("emoji-mode-pure-black-dark-kaomoji", "emoji-theme-test")
+
+        // 切回 Emoji，依次截黑白浅色、柔和蓝深色与黑白深色毛玻璃供视觉核对。
+        rule.onNodeWithTag("expression-emoji").performTouchInput { click() }
+        rule.runOnIdle { darkState.value = false }
+        rule.waitForIdle()
+        val lightBmp = captureWindow()
+        assertTrue("黑白浅色选中态应与浅灰功能键明显拉开",
+            channelDiff(cornerFill(lightBmp, "expression-emoji"), cornerFill(lightBmp, "expression-delete")) >= 100)
+        save("emoji-mode-pure-black-light", "emoji-theme-test")
+
+        rule.runOnIdle { schemeState.value = softBlue; darkState.value = true }
+        rule.waitForIdle()
+        save("emoji-mode-soft-blue-dark", "emoji-theme-test")
+
+        rule.runOnIdle { schemeState.value = pureBlack; darkState.value = true; glassState.value = true }
+        rule.waitForIdle()
+        save("emoji-mode-pure-black-glass", "emoji-theme-test")
     }
 
     @Test fun emojiReturnSettingIsReachableAndIndependentOfSymbols() {

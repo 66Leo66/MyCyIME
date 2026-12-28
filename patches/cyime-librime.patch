@@ -1017,18 +1017,19 @@ index f363419f..c99602e4 100644
  
  template <class... Cs>
 diff --git a/src/rime/dict/dict_compiler.cc b/src/rime/dict/dict_compiler.cc
-index 5996ee2c..efe93146 100644
+index 5996ee2c..062bd0eb 100644
 --- a/src/rime/dict/dict_compiler.cc
 +++ b/src/rime/dict/dict_compiler.cc
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  #include <cfloat>
  #include <cmath>
  #include <fstream>
 +#include <mutex>
++#include <algebra_by_part.h>
  #include <rime/algo/algebra.h>
  #include <rime/algo/utilities.h>
  #include <rime/dict/corrector.h>
-@@ -61,20 +62,88 @@ static bool get_dict_files_from_settings(vector<path>* dict_files,
+@@ -61,20 +63,88 @@ static bool get_dict_files_from_settings(vector<path>* dict_files,
    return true;
  }
  
@@ -1088,7 +1089,8 @@ index 5996ee2c..efe93146 100644
 +    if (cache.size() > 256)
 +      cache.clear();
 +    cache[key] = checksum;
-+  }
+   }
+-  return cc.Checksum();
 +  return checksum;
 +}
 +
@@ -1115,13 +1117,12 @@ index 5996ee2c..efe93146 100644
 +    }
 +    line.push_back('\n');
 +    crc.process_bytes(line.data(), line.size());
-   }
--  return cc.Checksum();
++  }
 +  return crc.checksum();
  }
  
  bool DictCompiler::Compile(const path& schema_file) {
-@@ -97,7 +166,7 @@ bool DictCompiler::Compile(const path& schema_file) {
+@@ -97,7 +167,7 @@ bool DictCompiler::Compile(const path& schema_file) {
    uint32_t dict_file_checksum =
        compute_dict_file_checksum(0, dict_files, settings);
    uint32_t schema_file_checksum =
@@ -1130,6 +1131,30 @@ index 5996ee2c..efe93146 100644
    bool rebuild_table = false;
    bool rebuild_prism = false;
    const auto& primary_table = tables_[0];
+@@ -317,12 +387,18 @@ bool DictCompiler::BuildPrism(const path& schema_file,
+     }
+     Projection p;
+     auto algebra = config.GetList("speller/algebra");
++    string part_delimiter;
+     if (algebra && p.Load(algebra)) {
+-      for (const auto& x : syllabary) {
+-        script.AddSyllable(x);
+-      }
+-      if (!p.Apply(&script)) {
+-        script.clear();
++      if (config.GetString("speller/cyime_algebra_by_part", &part_delimiter)) {
++        // CyIME: spell each reading of a joined syllable (ri'fei) on its own.
++        cyime::ApplyAlgebraByPart(p, syllabary, part_delimiter, &script);
++      } else {
++        for (const auto& x : syllabary) {
++          script.AddSyllable(x);
++        }
++        if (!p.Apply(&script)) {
++          script.clear();
++        }
+       }
+     }
+ 
 diff --git a/src/rime/dict/dictionary.cc b/src/rime/dict/dictionary.cc
 index 1dc47f8f..577c4ccf 100644
 --- a/src/rime/dict/dictionary.cc
@@ -2231,15 +2256,115 @@ index 56d4eef1..4fa85592 100644
    RIME_DLL string GetEntryText(const table::Entry& entry);
  
    uint32_t dict_file_checksum() const;
+diff --git a/src/rime/dict/user_db.cc b/src/rime/dict/user_db.cc
+index e8f67887..646d7b4c 100644
+--- a/src/rime/dict/user_db.cc
++++ b/src/rime/dict/user_db.cc
+@@ -5,6 +5,7 @@
+ // 2011-11-02 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <algorithm>
++#include <cmath>
+ #include <cstdlib>
+ #include <sstream>
+ #include <boost/algorithm/string.hpp>
+@@ -22,6 +23,8 @@ UserDbValue::UserDbValue(const string& value) {
+ string UserDbValue::Pack() const {
+   std::ostringstream packed;
+   packed << "c=" << commits << " d=" << dee << " t=" << tick;
++  if (lee >= 0)
++    packed << " l=" << lee;
+   return packed.str();
+ }
+ 
+@@ -41,6 +44,8 @@ bool UserDbValue::Unpack(const string& value) {
+         dee = (std::min)(10000.0, std::stod(v));
+       } else if (k == "t") {
+         tick = std::stoul(v);
++      } else if (k == "l") {
++        lee = (std::max)(0.0, std::stod(v));
+       }
+     } catch (...) {
+       LOG(ERROR) << "failed in parsing key-value from userdb entry '" << k_eq_v
+@@ -51,6 +56,13 @@ bool UserDbValue::Unpack(const string& value) {
+   return true;
+ }
+ 
++double UserDbValue::LongEvidence(TickCount now) const {
++  if (commits < 0)
++    return 0.0;
++  const double base = lee >= 0 ? lee : (double)commits;
++  return now > tick ? base * std::exp(((double)tick - (double)now) / kLongTicks) : base;
++}
++
+ static const string plain_userdb_extension(".userdb.txt");
+ 
+ template <>
+@@ -216,9 +228,11 @@ bool UserDbMerger::Put(const string& key, const string& value) {
+   if (o.tick < our_tick_) {
+     o.dee = algo::formula_d(0, (double)our_tick_, o.dee, (double)o.tick);
+   }
++  const double their_lee = v.LongEvidence(max_tick_), our_lee = o.LongEvidence(max_tick_);
+   if (std::abs(o.commits) < std::abs(v.commits))
+     o.commits = v.commits;
+   o.dee = (std::max)(o.dee, v.dee);
++  o.lee = o.commits < 0 ? 0.0 : (std::max)(our_lee, their_lee);
+   o.tick = max_tick_;
+   return db_->Update(key, o.Pack()) && ++merged_entries_;
+ }
+@@ -255,10 +269,18 @@ bool UserDbImporter::Put(const string& key, const string& value) {
+     o.Unpack(old_value);
+   }
+   if (v.commits > 0) {
++    const TickCount at = (std::max)(o.tick, v.tick);
++    const double lee = (std::max)(o.LongEvidence(at), v.LongEvidence(at));
+     o.commits = (std::max)(o.commits, v.commits);
+     o.dee = (std::max)(o.dee, v.dee);
++    if (o.tick != at) {
++      o.dee = algo::formula_d(0, (double)at, o.dee, (double)o.tick);
++      o.tick = at;
++    }
++    o.lee = lee;
+   } else if (v.commits < 0) {  // mark as deleted
+     o.commits = (std::min)(v.commits, -std::abs(o.commits));
++    o.lee = 0.0;
+   }
+   return db_->Update(key, o.Pack());
+ }
+diff --git a/src/rime/dict/user_db.h b/src/rime/dict/user_db.h
+index 6740e993..c5b3b4d7 100644
+--- a/src/rime/dict/user_db.h
++++ b/src/rime/dict/user_db.h
+@@ -21,12 +21,19 @@ struct UserDbValue {
+   int commits = 0;
+   double dee = 0.0;
+   TickCount tick = 0;
++  // CyIME (2026-12-14): long-run use, picks fading by e every kLongTicks commits (each pick 1, a word used inside a
++  // longer commit 0.1). -1: an entry written before this field, read as its commits. See LongEvidence().
++  double lee = -1.0;
+ 
+   UserDbValue() = default;
+   UserDbValue(const string& value);
+ 
+   string Pack() const;
+   bool Unpack(const string& value);
++  // Long-run use at tick `now`: what ranks one reading's learned words (2026-12-14, his 吗 over 嘛: a few picks of
++  // 嘛 must not outweigh 344 of 吗, and picking back once must undo picking wrong once).
++  double LongEvidence(TickCount now) const;
++  static constexpr double kLongTicks = 4000;
+ };
+ 
+ /**
 diff --git a/src/rime/dict/user_dictionary.cc b/src/rime/dict/user_dictionary.cc
-index 953c59cf..6a1ba900 100644
+index 953c59cf..b5f354ba 100644
 --- a/src/rime/dict/user_dictionary.cc
 +++ b/src/rime/dict/user_dictionary.cc
-@@ -7,9 +7,11 @@
+@@ -7,9 +7,12 @@
  #include <algorithm>
  #include <cfloat>
  #include <cmath>
 +#include <fstream>
++#include <limits>
  #include <boost/algorithm/string.hpp>
  #include <boost/scope_exit.hpp>
  #include <rime/common.h>
@@ -2247,15 +2372,25 @@ index 953c59cf..6a1ba900 100644
  #include <rime/language.h>
  #include <rime/schema.h>
  #include <rime/service.h>
-@@ -21,6 +23,7 @@
+@@ -21,6 +24,8 @@
  #include <rime/dict/table.h>
  #include <rime/dict/user_dictionary.h>
  #include <rime/dict/vocabulary.h>
 +#include <t9_decode_cache.h>
++#include <learned_evidence.h>
  
  namespace rime {
  
-@@ -42,7 +45,8 @@ struct DfsState {
+@@ -35,6 +40,8 @@ struct DfsState {
+   vector<double> credibility;
+   vector<double> quality_len;
+   hash_map<int, DictEntryList> query_result;
++  // CyIME: set when learned words weigh as the dictionary's word with their picks added (learned_evidence.h).
++  UserDictionary* evidence = nullptr;
+   an<DbAccessor> accessor;
+   string key;
+   string value;
+@@ -42,7 +49,8 @@ struct DfsState {
    size_t depth() const { return code.size(); }
  
    bool IsExactMatch(const string& prefix) {
@@ -2265,7 +2400,7 @@ index 953c59cf..6a1ba900 100644
    }
    bool IsPrefixMatch(const string& prefix) {
      return boost::starts_with(key, prefix);
-@@ -74,7 +78,7 @@ struct DfsState {
+@@ -74,7 +82,7 @@ struct DfsState {
  };
  
  void DfsState::RecruitEntry(size_t pos,
@@ -2274,15 +2409,86 @@ index 953c59cf..6a1ba900 100644
    string full_code;
    auto e = UserDictionary::CreateDictEntry(
        key, value, present_tick, credibility.back(), quality_len.back(),
-@@ -170,6 +174,7 @@ void UserDictionary::Attach(const an<Table>& table, const an<Prism>& prism) {
+@@ -98,6 +106,8 @@ void DfsState::RecruitEntry(size_t pos,
+     } else {
+       e->code = code;
+     }
++    if (evidence)
++      evidence->ApplyEvidence(e.get(), credibility.back());
+     DLOG(INFO) << "add entry at pos " << pos;
+     query_result[pos].push_back(e);
+   }
+@@ -169,7 +179,69 @@ void UserDictionary::Attach(const an<Table>& table, const an<Prism>& prism) {
+   prism_ = prism;
  }
  
++double UserDictionary::SystemWeight(const Code& code, const string& text, double* code_sum) {
++  const string code_key(reinterpret_cast<const char*>(code.data()), code.size() * sizeof(SyllableId));
++  const string key = code_key + text;
++  const auto known = system_weights_.find(key);
++  const auto known_sum = system_code_sums_.find(code_key);
++  if (known != system_weights_.end() && known_sum != system_code_sums_.end()) {
++    *code_sum = known_sum->second;
++    return known->second;
++  }
++  double weight = -std::numeric_limits<double>::infinity();
++  double sum = 0.0;
++  const double kS = 18.420680743952367;  // log(1e8), as Dictionary weighs a table entry
++  auto read = [&](Table* table) {
++    if (!table) return;
++    for (TableAccessor words = table->QueryPhrases(code); !words.exhausted(); words.Next()) {
++      if (code.size() > Code::kIndexCodeMaxLength) {
++        const table::Code* extra = words.extra_code();
++        if (!extra || extra->size != code.size() - Code::kIndexCodeMaxLength ||
++            !std::equal(extra->begin(), extra->end(), code.begin() + Code::kIndexCodeMaxLength))
++          continue;
++      }
++      const table::Entry* entry = words.entry();
++      if (!entry) continue;
++      sum += std::exp(entry->weight - kS);
++      if (entry->weight - kS > weight && table->GetEntryText(*entry) == text)
++        weight = entry->weight - kS;
++    }
++  };
++  if (system_tables_.empty())
++    read(table_.get());
++  for (const auto& table : system_tables_)
++    read(table.get());
++  if (system_weights_.size() > 200000) {
++    system_weights_.clear();
++    system_code_sums_.clear();
++  }
++  system_weights_[key] = weight;
++  system_code_sums_[code_key] = sum;
++  *code_sum = sum;
++  return weight;
++}
++
++void UserDictionary::ApplyEvidence(DictEntry* entry, double credibility) {
++  if (!entry || evidence_prior_ <= 0 || entry->code.empty())
++    return;
++  double code_sum = 0.0;
++  const double dictionary = SystemWeight(entry->code, entry->text, &code_sum);
++  const double in_sentence = cyime::LearnedWeight(dictionary, entry->learned, evidence_prior_);
++  if (!std::isfinite(in_sentence))
++    return;  // no pick left to count: the entry keeps what it had
++  const double of_code = evidence_code_prior_ > 0
++      ? cyime::LearnedCodeWeight(dictionary, entry->learned, code_sum, evidence_code_prior_, evidence_prior_)
++      : in_sentence;
++  entry->user_weight = entry->weight;
++  entry->evidence = entry->learned;
++  entry->evidence_bonus = cyime::LearnedBonus(dictionary, in_sentence);
++  entry->sentence_weight = in_sentence + credibility;
++  entry->learned = 0.0;
++  entry->weight = of_code + credibility;
++}
++
  bool UserDictionary::Load() {
 +  T9InvalidateUserDictionary();
    if (!db_ || db_->disabled())
      return false;
    if (!db_->loaded() && !db_->Open()) {
-@@ -182,6 +187,7 @@ bool UserDictionary::Load() {
+@@ -182,6 +254,7 @@ bool UserDictionary::Load() {
      }
      return false;
    }
@@ -2290,7 +2496,7 @@ index 953c59cf..6a1ba900 100644
    return FetchTickCount() || Initialize();
  }
  
-@@ -220,7 +226,8 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
+@@ -220,7 +293,8 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
                                 size_t current_pos,
                                 const string& current_prefix,
                                 DfsState* state) {
@@ -2300,7 +2506,7 @@ index 953c59cf..6a1ba900 100644
    if (index == syll_graph.indices.end()) {
      return;
    }
-@@ -235,12 +242,51 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
+@@ -235,12 +309,51 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
        state->code.pop_back();
      }
      BOOST_SCOPE_EXIT_END
@@ -2354,7 +2560,7 @@ index 953c59cf..6a1ba900 100644
        state->credibility.push_back(state->credibility.back() +
                                     props->credibility);
        size_t end_pos = props->end_pos;
-@@ -256,7 +302,10 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
+@@ -256,7 +369,10 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
        }
        BOOST_SCOPE_EXIT_END
        DLOG(INFO) << "edge: [" << current_pos << ", " << end_pos << ")";
@@ -2366,7 +2572,7 @@ index 953c59cf..6a1ba900 100644
          DLOG(INFO) << "forward scanning for '" << prefix << "'.";
          if (!state->ForwardScan(prefix))  // reached the end of db
            continue;
-@@ -268,6 +317,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
+@@ -268,6 +384,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
          if (!state->NextEntry())  // reached the end of db
            break;
        }
@@ -2374,7 +2580,7 @@ index 953c59cf..6a1ba900 100644
        auto next_index = syll_graph.indices.find(end_pos);
        if (next_index == syll_graph.indices.end()) {
          // reached the end of input, predict word if requested
-@@ -308,6 +358,64 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
+@@ -308,6 +425,64 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
    }
  }
  
@@ -2439,7 +2645,7 @@ index 953c59cf..6a1ba900 100644
  static an<UserDictEntryCollector> collect(
      hash_map<int, DictEntryList>* source) {
    auto result = New<UserDictEntryCollector>();
-@@ -317,6 +425,21 @@ static an<UserDictEntryCollector> collect(
+@@ -317,6 +492,21 @@ static an<UserDictEntryCollector> collect(
    return result;
  }
  
@@ -2461,7 +2667,7 @@ index 953c59cf..6a1ba900 100644
  an<UserDictEntryCollector> UserDictionary::Lookup(
      const SyllableGraph& syll_graph,
      size_t start_pos,
-@@ -327,16 +450,36 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
+@@ -327,21 +517,43 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
    if (!table_ || !prism_ || !loaded() ||
        start_pos >= syll_graph.interpreted_length)
      return nullptr;
@@ -2471,6 +2677,8 @@ index 953c59cf..6a1ba900 100644
    state.predict_word_from_depth = predict_word_from_depth;
    state.min_end_pos = min_end_pos;
 -  FetchTickCount();
++  if (evidence_prior_ > 0)
++    state.evidence = this;
 +  if (!batch_)
 +    FetchTickCount();
    state.present_tick = tick_ + 1;
@@ -2502,7 +2710,13 @@ index 953c59cf..6a1ba900 100644
    string prefix;
    DfsLookup(syll_graph, start_pos, prefix, &state);
    if (state.query_result.empty())
-@@ -368,6 +511,9 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
+     return nullptr;
+-  // sort each group of homophones by weight
++  // sort each group of homophones by long-run use, then weight (DictEntry::operator<)
+   for (auto& v : state.query_result) {
+     auto& entries = v.second;
+     entries.Sort();
+@@ -368,6 +580,9 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
                                     bool predictive,
                                     size_t limit,
                                     string* resume_key) {
@@ -2512,7 +2726,7 @@ index 953c59cf..6a1ba900 100644
    TickCount present_tick = tick_ + 1;
    size_t len = input.length();
    size_t start = result->cache_size();
-@@ -430,9 +576,158 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry, int commits) {
+@@ -430,9 +645,120 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry, int commits) {
    return UpdateEntry(entry, commits, "");
  }
  
@@ -2543,7 +2757,9 @@ index 953c59cf..6a1ba900 100644
 +    if (v.commits <= 0) {
 +      v.commits = -1;
 +      v.dee = 0.0;
++      v.lee = 0.0;
 +    } else {
++      v.lee = (std::max)(0.0, v.LongEvidence(v.tick) - n);
 +      v.dee = (std::max)(0.0, v.dee - n);
 +    }
 +    db_->Update(k, v.Pack());
@@ -2622,46 +2838,6 @@ index 953c59cf..6a1ba900 100644
 +  return changed;
 +}
 +
-+bool UserDictionary::PreferEntry(const DictEntry& entry) {
-+  // CyIME (2026-10-27): one pick is enough. A learned rival of the same reading (字母 committed many times, often by
-+  // taking the first candidate) kept its larger decayed count and stayed first after the user picked 字幕 once.
-+  // Rivals now drop to half of the picked entry's weight; picking the rival later flips them back.
-+  string code_str(entry.custom_code);
-+  if (code_str.empty() && !TranslateCodeToString(entry.code, &code_str))
-+    return false;
-+  const string prefix = code_str + '\t';
-+  string value;
-+  if (!db_->Fetch(prefix + entry.text, &value))
-+    return false;
-+  const UserDbValue picked(value);
-+  auto accessor = db_->Query(prefix);
-+  if (!accessor)
-+    return false;
-+  vector<std::pair<string, UserDbValue>> rivals;
-+  string key;
-+  while (accessor->GetNextRecord(&key, &value)) {
-+    if (key.compare(0, prefix.size(), prefix) != 0)
-+      break;
-+    if (key.compare(prefix.size(), string::npos, entry.text) == 0)
-+      continue;
-+    UserDbValue v(value);
-+    if (v.commits <= 0)
-+      continue;
-+    const double now = algo::formula_d(0, (double)tick_, v.dee, (double)v.tick);
-+    if (now >= picked.dee * 0.5) {
-+      v.dee = picked.dee * 0.5;
-+      v.tick = tick_;
-+      rivals.emplace_back(key, v);
-+    }
-+  }
-+  if (rivals.empty())
-+    return true;
-+  T9InvalidateUserDictionary();
-+  for (auto& rival : rivals)
-+    db_->Update(rival.first, rival.second.Pack());
-+  return true;
-+}
-+
  bool UserDictionary::UpdateEntry(const DictEntry& entry,
                                   int commits,
                                   const string& new_entry_prefix) {
@@ -2671,7 +2847,26 @@ index 953c59cf..6a1ba900 100644
    string code_str(entry.custom_code);
    if (code_str.empty() && !TranslateCodeToString(entry.code, &code_str))
      return false;
-@@ -461,10 +756,24 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
+@@ -448,23 +774,42 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
+     key.insert(0, new_entry_prefix);
+   }
+   if (commits > 0) {
+-    if (v.commits < 0)
++    if (v.commits < 0) {
+       v.commits = -v.commits;  // revive a deleted item
++      v.lee = 0.0;  // a deleted entry kept no long-run use (LongEvidence of commits < 0)
++    }
+     v.commits += commits;
+     UpdateTickCount(1);
++    v.lee = v.LongEvidence(tick_) + commits;
+     v.dee = algo::formula_d(commits, (double)tick_, v.dee, (double)v.tick);
+   } else if (commits == 0) {
+     const double k = 0.1;
++    v.lee = v.LongEvidence(tick_) + k;
+     v.dee = algo::formula_d(k, (double)tick_, v.dee, (double)v.tick);
+   } else if (commits < 0) {  // mark as deleted
+     v.commits = (std::min)(-1, -v.commits);
++    v.lee = 0.0;
      v.dee = algo::formula_d(0.0, (double)tick_, v.dee, (double)v.tick);
    }
    v.tick = tick_;
@@ -2697,7 +2892,7 @@ index 953c59cf..6a1ba900 100644
    tick_ += increment;
    try {
      return db_->MetaUpdate("/tick", std::to_string(tick_));
-@@ -506,6 +815,8 @@ bool UserDictionary::RevertRecentTransaction() {
+@@ -506,6 +851,8 @@ bool UserDictionary::RevertRecentTransaction() {
      return false;
    if (time(NULL) - transaction_time_ > 3 /*seconds*/)
      return false;
@@ -2706,7 +2901,7 @@ index 953c59cf..6a1ba900 100644
    return db->AbortTransaction();
  }
  
-@@ -522,10 +833,7 @@ bool UserDictionary::TranslateCodeToString(const Code& code, string* result) {
+@@ -522,10 +869,7 @@ bool UserDictionary::TranslateCodeToString(const Code& code, string* result) {
      return false;
    result->clear();
    for (const SyllableId& syllable_id : code) {
@@ -2718,11 +2913,19 @@ index 953c59cf..6a1ba900 100644
      if (spelling.empty()) {
        LOG(ERROR) << "Error translating syllable_id '" << syllable_id << "'.";
        result->clear();
+@@ -565,6 +909,7 @@ an<DictEntry> UserDictionary::CreateDictEntry(const string& key,
+   e = New<DictEntry>();
+   e->text = key.substr(separator_pos + 1);
+   e->commit_count = v.commits;
++  e->learned = v.LongEvidence(present_tick);
+   // TODO: argument s not defined...
+   double weight = algo::formula_p(0, (double)v.commits / present_tick,
+                                   (double)present_tick, v.dee);
 diff --git a/src/rime/dict/user_dictionary.h b/src/rime/dict/user_dictionary.h
-index 7886e494..c75a0ef8 100644
+index 7886e494..28fa30dd 100644
 --- a/src/rime/dict/user_dictionary.h
 +++ b/src/rime/dict/user_dictionary.h
-@@ -51,6 +51,16 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
+@@ -51,7 +51,26 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
    UserDictionary(const string& name, an<Db> db);
    virtual ~UserDictionary();
  
@@ -2737,15 +2940,22 @@ index 7886e494..c75a0ef8 100644
 +  };
 +
    void Attach(const an<Table>& table, const an<Prism>& prism);
++  // CyIME (learned_evidence.h): the dictionary's tables, where a learned word's own dictionary weight is read (packs
++  // included; without them the table given to Attach), and how many of the user's commits the dictionary's estimate
++  // is worth. With a prior above 0, Lookup gives every learned word the dictionary's weight with its picks added
++  // (DictEntry::weight, evidence, evidence_bonus) instead of the user dictionary's own formula.
++  void AttachSystemTables(const vector<an<Table>>& tables) { system_tables_ = tables; system_weights_.clear(); system_code_sums_.clear(); }
++  void set_evidence_prior(double commits) { evidence_prior_ = commits; }
++  void set_evidence_code_prior(double commits) { evidence_code_prior_ = commits; }
++  double evidence_prior() const { return evidence_prior_; }
++  void ApplyEvidence(DictEntry* entry, double credibility);
    bool Load();
    bool loaded() const;
-@@ -71,6 +81,21 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
+   bool readonly() const;
+@@ -71,6 +90,18 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
    bool UpdateEntry(const DictEntry& entry,
                     int commits,
                     const string& new_entry_prefix);
-+  // CyIME: the entry just picked by hand (not the first candidate) outranks every other learned entry of the same
-+  // reading from now on; call after its UpdateEntry.
-+  bool PreferEntry(const DictEntry& entry);
 +  // CyIME: takes back `commits` learned commits of `text` (any code), newest entries first, as if those commits had
 +  // not happened; an entry left with none is marked deleted (back to the dictionary's own rank). Returns the number
 +  // of commits taken back.
@@ -2761,7 +2971,7 @@ index 7886e494..c75a0ef8 100644
    bool UpdateTickCount(TickCount increment);
  
    bool NewTransaction();
-@@ -95,6 +120,12 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
+@@ -95,16 +126,40 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                   size_t current_pos,
                   const string& current_prefix,
                   DfsState* state);
@@ -2774,7 +2984,19 @@ index 7886e494..c75a0ef8 100644
  
   private:
    string name_;
-@@ -105,6 +136,15 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
+   an<Db> db_;
+   an<Table> table_;
+   an<Prism> prism_;
++  // The dictionary's ln P of (code, text), not finite when it has no such word; kept after the first time it is asked
++  // (the tables do not change while the dictionary is loaded).
++  // `code_sum`: the dictionary's summed P over every word of `code`.
++  double SystemWeight(const Code& code, const string& text, double* code_sum);
++  vector<an<Table>> system_tables_;
++  hash_map<string, double> system_weights_;
++  hash_map<string, double> system_code_sums_;
++  double evidence_prior_ = 0.0;
++  double evidence_code_prior_ = 0.0;
+   hash_map<string, SyllableId> syllabary_;
    hash_map<SyllableId, string> rev_syllabary_;
    TickCount tick_ = 0;
    time_t transaction_time_ = 0;
@@ -2790,17 +3012,48 @@ index 7886e494..c75a0ef8 100644
  };
  
  class UserDictionaryComponent : public UserDictionary::Component {
+diff --git a/src/rime/dict/vocabulary.cc b/src/rime/dict/vocabulary.cc
+index 2d09514a..ba4204f6 100644
+--- a/src/rime/dict/vocabulary.cc
++++ b/src/rime/dict/vocabulary.cc
+@@ -66,6 +66,9 @@ bool ShortDictEntry::operator<(const ShortDictEntry& other) const {
+ }
+ 
+ bool DictEntry::operator<(const DictEntry& other) const {
++  // CyIME: learned words by long-run use first (system entries all have 0, so their order is unchanged).
++  if (learned != other.learned)
++    return learned > other.learned;
+   // Sort different entries sharing the same code by weight desc.
+   if (weight != other.weight)
+     return weight > other.weight;
 diff --git a/src/rime/dict/vocabulary.h b/src/rime/dict/vocabulary.h
-index c7753d94..1396714c 100644
+index c7753d94..93eb2707 100644
 --- a/src/rime/dict/vocabulary.h
 +++ b/src/rime/dict/vocabulary.h
-@@ -55,6 +55,9 @@ struct DictEntry {
+@@ -55,6 +55,26 @@ struct DictEntry {
    int commit_count = 0;
    int remaining_code_length = 0;
    int matching_code_size = 0;
 +  // CyIME: the second dictionary word of its letters, enrolled for sentences because its weight is close to the
 +  // first word's (ScriptTranslator::sentence_near_homophone_margin_).
 +  bool near_homophone = false;
++  // CyIME (2026-12-14): a user dictionary word's long-run use at lookup (UserDbValue::LongEvidence); 0 for system
++  // entries. One reading's learned words are ranked by it before weight, whose recent part let a few picks of 嘛
++  // pass 344 of 吗.
++  double learned = 0.0;
++  // CyIME (2026-12-14, learned_evidence.h): with translator/learned_evidence_prior the picks of a user dictionary word
++  // are evidence added to the dictionary's own estimate and `weight` holds the sum, on the dictionary's scale.
++  // `evidence` is that long-run use (`learned` is then 0: the weight alone orders the words) and `evidence_bonus` how
++  // much it raised the word over the dictionary's weight (0 for system entries).
++  double evidence = 0.0;
++  double evidence_bonus = 0.0;
++  // The weight the word has as a part of a sentence (see learned_evidence.h; `weight` is its weight among the words
++  // of its own letters). Set only where `evidence` is.
++  double sentence_weight = 0.0;
++  // The user dictionary's own weight of the word (librime's formula: commit share plus a recency term), kept for the
++  // nine-key order of whole-input words, which reads the recent picks from it (t9/ngram_user_input_weight; nine keys
++  // do not set t9/learned_evidence_prior yet, see learned_evidence.h).
++  double user_weight = 0.0;
  
    DictEntry() = default;
    ShortDictEntry ToShort() const { return {text, code, weight}; }
@@ -2846,10 +3099,19 @@ index 4a54f64c..5f9010e2 100644
    auto c_formatter = Formatter::Require("shape_formatter");
    if (c_formatter) {
 diff --git a/src/rime/gear/memory.cc b/src/rime/gear/memory.cc
-index 9da80fa9..d6443783 100644
+index 9da80fa9..cba0e7da 100644
 --- a/src/rime/gear/memory.cc
 +++ b/src/rime/gear/memory.cc
-@@ -128,6 +128,9 @@ bool Memory::ProcessSegmentOnCommit(CommitEntry& commit_entry,
+@@ -71,6 +71,8 @@ Memory::Memory(const Ticket& ticket) {
+       user_dict_->Load();
+       if (dict_)
+         user_dict_->Attach(dict_->primary_table(), dict_->prism());
++      if (dict_)
++        user_dict_->AttachSystemTables(dict_->tables());  // CyIME: a learned word's dictionary weight (learned_evidence.h)
+     }
+   }
+ 
+@@ -128,6 +130,9 @@ bool Memory::ProcessSegmentOnCommit(CommitEntry& commit_entry,
  void Memory::OnCommit(Context* ctx) {
    if (!user_dict_ || user_dict_->readonly())
      return;
@@ -3196,7 +3458,7 @@ index 459f31da..ba242aba 100644
  
  }  // namespace rime
 diff --git a/src/rime/gear/script_translator.cc b/src/rime/gear/script_translator.cc
-index 99e45117..8d85c58a 100644
+index 99e45117..23aaa566 100644
 --- a/src/rime/gear/script_translator.cc
 +++ b/src/rime/gear/script_translator.cc
 @@ -7,10 +7,14 @@
@@ -3214,7 +3476,7 @@ index 99e45117..8d85c58a 100644
  #include <rime/common.h>
  #include <rime/composition.h>
  #include <rime/candidate.h>
-@@ -25,6 +29,14 @@
+@@ -25,7 +29,19 @@
  #include <rime/dict/dictionary.h>
  #include <rime/dict/user_dictionary.h>
  #include <rime/gear/poet.h>
@@ -3225,11 +3487,16 @@ index 99e45117..8d85c58a 100644
 +#include <t9_script_options.h>
 +#include <t9_sentence_rescore.h>
 +#include <t9_sentence_scorer.h>
++#include <double_pinyin_aux.h>
++#include <full_pinyin_aux.h>
 +#include <full_pinyin_tail.h>
  #include <rime/gear/script_translator.h>
++#include <learned_spelling.h>
++#include <type_traits>
  #include <rime/gear/translator_commons.h>
  
-@@ -34,7 +46,7 @@
+ // static const char* quote_left = "\xef\xbc\x88";
+@@ -34,7 +50,7 @@
  namespace rime {
  
  // 增量命中/回退诊断日志直出 logcat（glog 未桥接 android log）
@@ -3238,7 +3505,7 @@ index 99e45117..8d85c58a 100644
  #include <android/log.h>
  #include <chrono>
  #define T9_INC_LOG(fmt, ...)                                         \
-@@ -83,17 +95,22 @@ static bool syllabify_dfs(SyllabifyTask* task,
+@@ -83,17 +99,22 @@ static bool syllabify_dfs(SyllabifyTask* task,
    auto z = task->graph.edges.find(current_pos);
    if (z == task->graph.edges.end())
      return false;
@@ -3272,7 +3539,7 @@ index 99e45117..8d85c58a 100644
      }
    }
    return false;
-@@ -106,23 +123,40 @@ class ScriptSyllabifier : public PhraseSyllabifier {
+@@ -106,23 +127,40 @@ class ScriptSyllabifier : public PhraseSyllabifier {
    ScriptSyllabifier(ScriptTranslator* translator,
                      Corrector* corrector,
                      const string& input,
@@ -3315,7 +3582,7 @@ index 99e45117..8d85c58a 100644
  
    const SyllableGraph& syllable_graph() const { return syllable_graph_; }
    const string& input() const { return input_; }
-@@ -131,11 +165,16 @@ class ScriptSyllabifier : public PhraseSyllabifier {
+@@ -131,11 +169,16 @@ class ScriptSyllabifier : public PhraseSyllabifier {
    ScriptTranslator* translator_;
    string input_;
    size_t start_;
@@ -3333,7 +3600,7 @@ index 99e45117..8d85c58a 100644
   public:
    ScriptTranslation(ScriptTranslator* translator,
                      Corrector* corrector,
-@@ -144,29 +183,76 @@ class ScriptTranslation : public Translation {
+@@ -144,29 +187,76 @@ class ScriptTranslation : public Translation {
                      size_t start,
                      size_t end_of_input,
                      int max_sentences,
@@ -3413,7 +3680,7 @@ index 99e45117..8d85c58a 100644
    WordGraph PrepareForMakingSentence(Dictionary* dict,
                                       UserDictionary* user_dict);
    // 增量：只查新桶（end > old_interpreted）追加进缓存的 inc->graph，
-@@ -175,6 +261,14 @@ class ScriptTranslation : public Translation {
+@@ -175,6 +265,14 @@ class ScriptTranslation : public Translation {
    void EnrollIncrementalBuckets(Dictionary* dict,
                                  UserDictionary* user_dict,
                                  size_t old_interpreted);
@@ -3428,7 +3695,7 @@ index 99e45117..8d85c58a 100644
    an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
    deque<an<Sentence>> MakeSentences(Dictionary* dict,
                                      UserDictionary* user_dict);
-@@ -183,11 +277,54 @@ class ScriptTranslation : public Translation {
+@@ -183,11 +281,54 @@ class ScriptTranslation : public Translation {
    Poet* poet_;
    size_t start_;
    size_t end_of_input_;
@@ -3483,7 +3750,7 @@ index 99e45117..8d85c58a 100644
  
    an<Phrase> candidate_ = nullptr;
    size_t candidate_index_ = 0;
-@@ -210,6 +347,12 @@ class ScriptTranslation : public Translation {
+@@ -210,6 +351,12 @@ class ScriptTranslation : public Translation {
    bool enable_correction_;
  };
  
@@ -3496,7 +3763,7 @@ index 99e45117..8d85c58a 100644
  // ScriptTranslator implementation
  
  ScriptTranslator::ScriptTranslator(const Ticket& ticket)
-@@ -227,7 +370,22 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
+@@ -227,7 +374,29 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
                           &enable_word_completion_)) {
        enable_word_completion_ = enable_completion_;
      }
@@ -3507,6 +3774,13 @@ index 99e45117..8d85c58a 100644
 +    config->GetInt(name_space_ + "/sentence_char_homophones", &sentence_char_homophones_);
 +    config->GetInt(name_space_ + "/sentence_word_homophones", &sentence_word_homophones_);
 +    if (ticket.schema == engine_->schema()) config->GetDouble(name_space_ + "/sentence_near_homophone_margin", &sentence_near_homophone_margin_);  // not on a helper prism (cyime_omission): the reading as typed would join its sentences and hide the slip
++    config->GetDouble("t9/learned_evidence_prior", &learned_evidence_prior_);
++    config->GetDouble("t9/learned_evidence_share", &learned_evidence_share_);
++    config->GetDouble("t9/learned_code_prior", &learned_code_prior_);
++    if (user_dict_) {
++      user_dict_->set_evidence_prior(learned_evidence_prior_ > 0 ? learned_evidence_prior_ : 0.0);
++      user_dict_->set_evidence_code_prior(learned_code_prior_ > 0 ? learned_code_prior_ : 0.0);
++    }
 +    if (ticket.schema == engine_->schema()) {
 +      config->GetDouble("t9/correction_lead_bias", &correction_lead_bias_);
 +      config->GetBool("t9/extra_corrections_pay_margin", &extra_corrections_pay_margin_);
@@ -3519,7 +3793,7 @@ index 99e45117..8d85c58a 100644
      config->GetBool(name_space_ + "/incremental_compose",
                      &incremental_enabled_);
      poet_.reset(new Poet(language(), config));
-@@ -262,18 +420,518 @@ an<Translation> ScriptTranslator::Query(const string& input,
+@@ -262,18 +431,579 @@ an<Translation> ScriptTranslator::Query(const string& input,
    // the translator should survive translations it creates
    auto result = New<ScriptTranslation>(
        this, corrector_.get(), poet_.get(), input, segment.start, end_of_input,
@@ -3616,10 +3890,10 @@ index 99e45117..8d85c58a 100644
 +  }
 +}
 +
-+// Inserts each stripped direct-auxiliary suffix right after its syllable token (1-based token index = trimmed_offset / 2)
++// Inserts each stripped direct-auxiliary suffix right after its 1-based syllable token index
 +// in Rime's formatted preedit (tokens separated by ' ' or '\'').
-+static string InsertAuxIntoPreedit(const string& preedit,
-+                                   const vector<std::pair<size_t, string>>& insertions) {
++static string InsertAuxIntoPreeditByToken(const string& preedit,
++                                          const vector<std::pair<size_t, string>>& insertions) {
 +  if (insertions.empty() || preedit.empty()) return preedit;
 +  vector<size_t> token_ends;
 +  bool in_token = false;
@@ -3637,7 +3911,7 @@ index 99e45117..8d85c58a 100644
 +  out.reserve(preedit.size() + 8);
 +  size_t cursor = 0;
 +  for (const auto& ins : insertions) {
-+    const size_t syl_index = ins.first / 2;
++    const size_t syl_index = ins.first;
 +    if (syl_index == 0 || syl_index > token_ends.size()) continue;
 +    const size_t at = token_ends[syl_index - 1];
 +    if (at >= cursor) {
@@ -3652,15 +3926,15 @@ index 99e45117..8d85c58a 100644
 +
 +// Direct shape codes never rewrite Context::input(). Backspace and ordinary double-pinyin
 +// words therefore keep working even when the third key happens to match a shape code.
-+// Supports both trailing and mid-sentence 1- or 2-key shape codes (e.g. ni'fa'xn'le'fu'vu'ma'dep he'vh...).
++// Supports single-char, multi-char (4+4 / 4+3 / 3+3 / 4+2 / 4+4+2), mid-sentence, and phrase-tail 词辅.
 +an<Translation> ScriptTranslator::WithAutoAux(an<Translation> plain, const string& input,
 +                                              const Segment& segment, bool enable_user_dict,
 +                                              an<CyimeAuxQuery> active_aux) {
 +  constexpr int kAutoAuxCandidates = 3;
-+  constexpr int kMaxAuxPerSentence = 8;
-+  constexpr size_t kMaxPlans = 6;
 +  const size_t n = input.size();
 +  if (n < 3 || !dict_ || !dict_->prism()) return plain;
++  if (auto_aux_spec_.compare(0, 4, "#qp\n") == 0)
++    return WithFullPinyinAutoAux(plain, input, segment, enable_user_dict, active_aux);
 +  const bool fourteen = auto_aux_spec_.compare(0, 4, "#14\n") == 0;
 +  if (input.find_first_not_of(fourteen ? "abcdefghijklmnopqrstuvwxyzQETUOADGJZCB;'"
 +                                       : "abcdefghijklmnopqrstuvwxyz;'") != string::npos)
@@ -3722,193 +3996,38 @@ index 99e45117..8d85c58a 100644
 +    return false;
 +  };
 +
-+  struct AuxRuleSpec {
-+    size_t trimmed_offset;
-+    string raw_aux;
-+    const hash_set<uint32_t>* chars;
++  cyime::double_pinyin_aux::Callbacks plan_cb;
++  plan_cb.valid_syllable = [&](size_t pos) { return !valid_syl(pos).empty(); };
++  plan_cb.code_at = code_at;
++  plan_cb.aux_fits = [&](size_t syl_pos, const string& lookup) {
++    const auto it = auto_aux_.find(lookup);
++    return it != auto_aux_.end() && !it->second.empty() && aux_fits(valid_syl(syl_pos), it->second);
 +  };
-+  struct AuxPlan {
-+    string trimmed;
-+    size_t raw_end = 0;
-+    vector<size_t> raw_to_trimmed;
-+    vector<AuxRuleSpec> rules;
-+  };
++  plan_cb.explicit_end = [&](size_t raw_end_pos) { return explicit_ends.count(raw_end_pos) != 0; };
 +
-+  const bool has_sep = input.find('\'') != string::npos;
-+  bool pure_reaches_n = !has_sep && (n % 2 == 0);
-+  if (pure_reaches_n) {
-+    for (size_t pos = 0; pos < n; pos += 2) {
-+      if (valid_syl(pos).empty()) {
-+        pure_reaches_n = false;
-+        break;
-+      }
-+    }
-+  }
-+
-+  vector<AuxPlan> plans;
-+  bool has_all_four_key_plan = false;
-+  if (pure_reaches_n) {
-+    if (n >= 8 && (n % 4 == 0) && n <= 4 * static_cast<size_t>(kMaxAuxPerSentence)) {
-+      AuxPlan all4;
-+      all4.raw_end = n;
-+      all4.raw_to_trimmed.assign(n + 1, string::npos);
-+      all4.raw_to_trimmed[0] = 0;
-+      bool all_ok = true;
-+      for (size_t pos = 0; pos < n; pos += 4) {
-+        if (explicit_ends.count(pos + 2) || explicit_ends.count(pos + 3) || explicit_ends.count(pos + 4)) {
-+          all_ok = false;
-+          break;
-+        }
-+        const auto it2 = auto_aux_.find(code_at(pos + 2, 2));
-+        if (it2 == auto_aux_.end() || it2->second.empty() || !aux_fits(valid_syl(pos), it2->second)) {
-+          all_ok = false;
-+          break;
-+        }
-+        all4.trimmed.append(input, pos, 2);
-+        all4.raw_to_trimmed[pos + 2] = all4.trimmed.size();
-+        all4.raw_to_trimmed[pos + 4] = all4.trimmed.size();
-+        all4.rules.push_back({all4.trimmed.size(), input.substr(pos + 2, 2), &it2->second});
-+      }
-+      if (all_ok && !all4.rules.empty()) {
-+        has_all_four_key_plan = true;
-+        plans.push_back(std::move(all4));
-+      }
-+    }
-+    if (n >= 4 && !explicit_ends.count(n) && !explicit_ends.count(n - 2)) {
-+      const auto found = auto_aux_.find(code_at(n - 2, 2));
-+      if (found != auto_aux_.end() && !found->second.empty() && aux_fits(valid_syl(n - 4), found->second)) {
-+        AuxPlan plan;
-+        plan.trimmed = input.substr(0, n - 2);
-+        plan.raw_end = n;
-+        plan.raw_to_trimmed.assign(n + 1, string::npos);
-+        for (size_t p = 0; p <= n - 2; ++p) plan.raw_to_trimmed[p] = p;
-+        plan.rules.push_back({n - 2, input.substr(n - 2, 2), &found->second});
-+        plans.push_back(std::move(plan));
-+      }
-+    }
-+  } else {
-+    auto build_plans = [&](size_t target_len) {
-+      constexpr int kInf = 999;
-+      vector<int> min_aux(target_len + 1, kInf);
-+      min_aux[target_len] = 0;
-+      for (size_t pos = target_len; pos-- > 0;) {
-+        if (input[pos] == '\'') {
-+          if (pos > 0 && pos + 1 < target_len && input[pos - 1] != '\'')
-+            min_aux[pos] = min_aux[pos + 1];
-+          continue;
-+        }
-+        const auto& syls = valid_syl(pos);
-+        if (syls.empty()) continue;
-+        if (pos + 2 <= target_len && min_aux[pos + 2] < kInf)
-+          min_aux[pos] = std::min(min_aux[pos], min_aux[pos + 2]);
-+        const bool locked_by_explicit = explicit_ends.count(pos + 2) != 0;
-+        if (!locked_by_explicit && pos + 3 <= target_len && input[pos + 2] != '\'' &&
-+            !explicit_ends.count(pos + 3) && min_aux[pos + 3] < kInf) {
-+          const auto it1 = auto_aux_.find(code_at(pos + 2, 1));
-+          if (it1 != auto_aux_.end() && !it1->second.empty() && aux_fits(syls, it1->second))
-+            min_aux[pos] = std::min(min_aux[pos], 1 + min_aux[pos + 3]);
-+        }
-+        if (!locked_by_explicit && pos + 4 <= target_len && input[pos + 2] != '\'' && input[pos + 3] != '\'' &&
-+            !explicit_ends.count(pos + 3) && !explicit_ends.count(pos + 4) && min_aux[pos + 4] < kInf) {
-+          const auto it2 = auto_aux_.find(code_at(pos + 2, 2));
-+          if (it2 != auto_aux_.end() && !it2->second.empty() && aux_fits(syls, it2->second))
-+            min_aux[pos] = std::min(min_aux[pos], 1 + min_aux[pos + 4]);
-+        }
-+      }
-+      if (min_aux[0] <= 0 || min_aux[0] > kMaxAuxPerSentence) return;
-+      AuxPlan cur;
-+      cur.raw_end = target_len;
-+      cur.raw_to_trimmed.assign(n + 1, string::npos);
-+      cur.raw_to_trimmed[0] = 0;
-+      std::function<void(size_t, int)> dfs = [&](size_t pos, int rem_aux) {
-+        if (plans.size() >= kMaxPlans) return;
-+        if (pos == target_len) {
-+          if (rem_aux == 0 && !cur.trimmed.empty() && !cur.rules.empty())
-+            plans.push_back(cur);
-+          return;
-+        }
-+        if (input[pos] == '\'') {
-+          if (pos > 0 && pos + 1 < target_len && min_aux[pos + 1] <= rem_aux) {
-+            const size_t prev = cur.raw_to_trimmed[pos + 1];
-+            cur.raw_to_trimmed[pos + 1] = cur.trimmed.size();
-+            dfs(pos + 1, rem_aux);
-+            cur.raw_to_trimmed[pos + 1] = prev;
-+          }
-+          return;
-+        }
-+        const auto& syls = valid_syl(pos);
-+        if (syls.empty()) return;
-+        // Explore plain 2-key steps first so plans naturally order latest-auxiliary-position first.
-+        if (pos + 2 <= target_len && min_aux[pos + 2] == rem_aux) {
-+          const size_t prev2 = cur.raw_to_trimmed[pos + 2];
-+          cur.trimmed.append(input, pos, 2);
-+          cur.raw_to_trimmed[pos + 2] = cur.trimmed.size();
-+          dfs(pos + 2, rem_aux);
-+          cur.trimmed.resize(cur.trimmed.size() - 2);
-+          cur.raw_to_trimmed[pos + 2] = prev2;
-+        }
-+        const bool locked_by_explicit = explicit_ends.count(pos + 2) != 0;
-+        if (!locked_by_explicit && rem_aux > 0 && pos + 3 <= target_len && input[pos + 2] != '\'' &&
-+            !explicit_ends.count(pos + 3) && min_aux[pos + 3] == rem_aux - 1) {
-+          const auto it1 = auto_aux_.find(code_at(pos + 2, 1));
-+          if (it1 != auto_aux_.end() && !it1->second.empty() && aux_fits(syls, it1->second)) {
-+            const size_t prev2 = cur.raw_to_trimmed[pos + 2];
-+            const size_t prev3 = cur.raw_to_trimmed[pos + 3];
-+            cur.trimmed.append(input, pos, 2);
-+            cur.raw_to_trimmed[pos + 2] = cur.trimmed.size();
-+            cur.raw_to_trimmed[pos + 3] = cur.trimmed.size();
-+            cur.rules.push_back({cur.trimmed.size(), input.substr(pos + 2, 1), &it1->second});
-+            dfs(pos + 3, rem_aux - 1);
-+            cur.rules.pop_back();
-+            cur.trimmed.resize(cur.trimmed.size() - 2);
-+            cur.raw_to_trimmed[pos + 2] = prev2;
-+            cur.raw_to_trimmed[pos + 3] = prev3;
-+          }
-+        }
-+        if (!locked_by_explicit && rem_aux > 0 && pos + 4 <= target_len && input[pos + 2] != '\'' &&
-+            input[pos + 3] != '\'' && !explicit_ends.count(pos + 3) && !explicit_ends.count(pos + 4) &&
-+            min_aux[pos + 4] == rem_aux - 1) {
-+          const auto it2 = auto_aux_.find(code_at(pos + 2, 2));
-+          if (it2 != auto_aux_.end() && !it2->second.empty() && aux_fits(syls, it2->second)) {
-+            const size_t prev2 = cur.raw_to_trimmed[pos + 2];
-+            const size_t prev4 = cur.raw_to_trimmed[pos + 4];
-+            cur.trimmed.append(input, pos, 2);
-+            cur.raw_to_trimmed[pos + 2] = cur.trimmed.size();
-+            cur.raw_to_trimmed[pos + 4] = cur.trimmed.size();
-+            cur.rules.push_back({cur.trimmed.size(), input.substr(pos + 2, 2), &it2->second});
-+            dfs(pos + 4, rem_aux - 1);
-+            cur.rules.pop_back();
-+            cur.trimmed.resize(cur.trimmed.size() - 2);
-+            cur.raw_to_trimmed[pos + 2] = prev2;
-+            cur.raw_to_trimmed[pos + 4] = prev4;
-+          }
-+        }
-+      };
-+      dfs(0, min_aux[0]);
-+    };
-+    build_plans(n);
-+    if (plans.empty() && n >= 4 && input[n - 1] != '\'') {
-+      // Mid-typing right after a mid-sentence 1-key aux code (e.g. dep + h before e is typed): keep the
-+      // resolved prefix stable so the constrained word does not flicker back to unconstrained for one key.
-+      build_plans(n - 1);
-+    }
-+  }
-+  if (plans.empty()) return plain;
++  const auto planned = cyime::double_pinyin_aux::PlanDirectAux(input, plan_cb);
++  if (planned.plans.empty()) return plain;
 +
 +  const double dict_max_weight = AutoAuxTableMaxWeight();
 +  const double full_aux_weight_floor = dict_max_weight + std::log(0.0005);
-+  const double common_two_char_keep_first = dict_max_weight + std::log(0.0005);
++  // A plain double-pinyin word stays in front of a direct 音形 character only when the dictionary has it at
++  // least this share as often as that character (hedn: 鹤 over 喝掉; bmxb: 变心 over 忭; mkxk: 明星 over 名).
++  // 0.25 keeps the 4000 commonest words where they were (3 moved) and lifts the 2500 commonest characters'
++  // sound+shape first place from 93.5% to 98.3% (frequency-weighted; todo S17 eval).
++  static const double kWordOverAuxChar = std::log(0.25);
 +
 +  struct PlanResult {
 +    double best_weight = -1e100;
++    double best_entry_weight = -1e100;
 +    size_t order = 0;
++    bool all_two_key_multi = false;
 +    vector<an<Candidate>> cands;
 +  };
 +  vector<PlanResult> evaluated;
 +  static const double kFullAuxWeightBoost = std::log(500.0);
 +  static const double kHalfAuxWeightBoost = std::log(20.0);
-+  for (size_t idx = 0; idx < plans.size(); ++idx) {
-+    const auto& plan = plans[idx];
++  for (size_t idx = 0; idx < planned.plans.size(); ++idx) {
++    const auto& plan = planned.plans[idx];
 +    const size_t trimmed_end = segment.start + plan.trimmed.size();
 +    const double extra_len = plan.raw_end > plan.trimmed.size()
 +                                 ? static_cast<double>(plan.raw_end - plan.trimmed.size())
@@ -3933,19 +4052,28 @@ index 99e45117..8d85c58a 100644
 +    preedit_ins.reserve(plan.rules.size());
 +    double weight_boost = 0.0;
 +    bool has_full_two_key_aux = false;
++    bool rules_ok = true;
++    bool all_rules_two_key = !plan.rules.empty();
 +    for (const auto& r : plan.rules) {
++      const auto it = auto_aux_.find(r.lookup_code);
++      if (it == auto_aux_.end() || it->second.empty()) {
++        rules_ok = false;
++        break;
++      }
 +      CyimeAuxQuery::Rule rule;
 +      rule.offset = segment.start + r.trimmed_offset;
-+      rule.chars = *r.chars;
++      rule.chars = it->second;
 +      query->rules.push_back(std::move(rule));
-+      preedit_ins.emplace_back(r.trimmed_offset, r.raw_aux);
++      if (!plan.is_phrase_tail_aux) preedit_ins.emplace_back(r.trimmed_offset / 2, r.raw_aux);
 +      if (r.raw_aux.size() >= 2) {
 +        weight_boost += kFullAuxWeightBoost;
 +        has_full_two_key_aux = true;
-+      } else if (r.raw_aux.size() == 1) {
-+        weight_boost += kHalfAuxWeightBoost;
++      } else {
++        all_rules_two_key = false;
++        if (r.raw_aux.size() == 1) weight_boost += kHalfAuxWeightBoost;
 +      }
 +    }
++    if (!rules_ok) continue;
 +    // Pass nullptr for corrector so direct sound+shape never matches neighbor-key-corrected syllables
 +    // that happen to share the same shape code (e.g. gxfk → 括, never corrected 搞).
 +    auto alt = New<ScriptTranslation>(
@@ -3956,6 +4084,7 @@ index 99e45117..8d85c58a 100644
 +    if (!alt->Evaluate(dict_.get(), enable_user_dict ? user_dict_.get() : NULL)) continue;
 +    PlanResult res;
 +    res.order = idx;
++    res.all_two_key_multi = !plan.is_phrase_tail_aux && all_rules_two_key && plan.rules.size() >= 2;
 +    vector<an<Candidate>> fuzzy_cands;
 +    for (int scanned = 0; static_cast<int>(res.cands.size()) < kAutoAuxCandidates && scanned < 32 && !alt->exhausted();
 +         ++scanned) {
@@ -3966,18 +4095,24 @@ index 99e45117..8d85c58a 100644
 +      if (!phrase || phrase->is_predicitve_match() || phrase->code().size() != plan.trimmed.size() / 2) continue;
 +      if (phrase->correction_marks().find('=') != string::npos) continue;
 +      const bool is_fuzzy = phrase->fuzzy_spelling();
-+      double boosted_weight = phrase->weight() + weight_boost;
++      const double entry_weight = phrase->weight();
++      double boosted_weight = entry_weight + weight_boost;
 +      if (has_full_two_key_aux && !is_fuzzy && boosted_weight < full_aux_weight_floor) {
 +        boosted_weight = full_aux_weight_floor + 0.1 * (boosted_weight - full_aux_weight_floor);
 +      }
 +      const double boosted_quality = (std::max)(cand->quality(), std::exp(boosted_weight) + initial_quality_ + 1.0);
-+      const string formatted_preedit = InsertAuxIntoPreedit(phrase->preedit(), preedit_ins);
++      const string formatted_preedit =
++          plan.is_phrase_tail_aux ? (phrase->preedit() + input.substr(plan.raw_end - 2, 2))
++                                  : InsertAuxIntoPreeditByToken(phrase->preedit(), preedit_ins);
 +      phrase->ApplyAutoAux(segment.start + plan.raw_end, is_fuzzy ? 0.0 : extra_len,
 +                           boosted_weight, boosted_quality, formatted_preedit);
 +      if (is_fuzzy) {
 +        if (static_cast<int>(fuzzy_cands.size()) < kAutoAuxCandidates) fuzzy_cands.push_back(cand);
 +      } else {
-+        if (res.cands.empty()) res.best_weight = boosted_weight;
++        if (res.cands.empty()) {
++          res.best_weight = boosted_weight;
++          res.best_entry_weight = entry_weight;
++        }
 +        res.cands.push_back(cand);
 +      }
 +    }
@@ -3998,8 +4133,9 @@ index 99e45117..8d85c58a 100644
 +
 +  auto extra = New<FifoTranslation>();
 +  int total_taken = 0;
++  const int first_plan_cap = evaluated.size() > 1 ? kAutoAuxCandidates - 1 : kAutoAuxCandidates;
 +  for (const auto& cand : evaluated.front().cands) {
-+    if (total_taken >= kAutoAuxCandidates) break;
++    if (total_taken >= first_plan_cap) break;
 +    extra->Append(cand);
 +    ++total_taken;
 +  }
@@ -4007,14 +4143,19 @@ index 99e45117..8d85c58a 100644
 +    extra->Append(evaluated[i].cands.front());
 +    ++total_taken;
 +  }
++  for (size_t j = static_cast<size_t>(first_plan_cap);
++       j < evaluated.front().cands.size() && total_taken < kAutoAuxCandidates; ++j) {
++    extra->Append(evaluated.front().cands[j]);
++    ++total_taken;
++  }
 +  if (extra->exhausted()) return plain;
 +  // When all keys already spell complete ordinary double-pinyin syllables, never let a corrected
 +  // or fuzzy reading precede an exact sound+shape match; on 4-key single-char 音形 input (n == 4,
-+  // e.g. hedn → 鹤 vs 喝掉, xnld → 小, dvyc → 对), only a learned or genuinely common 2-char
-+  // dictionary phrase (measured on the active dictionary's raw entry.weight scale, never a stitched
-+  // Sentence or low-frequency entry) stays in front.
++  // e.g. hedn → 鹤 vs 喝掉, xnld → 小, dvyc → 对), only a learned 2-char dictionary phrase, or one the
++  // dictionary has at least kWordOverAuxChar as often as the 音形 character (raw entry.weight, never a stitched
++  // Sentence), stays in front.
 +  auto head = New<FifoTranslation>();
-+  if (pure_reaches_n && plain && !plain->exhausted()) {
++  if (planned.pure_reaches_n && plain && !plain->exhausted()) {
 +    const auto first = plain->Peek();
 +    // Consuming all keys through initials (z'da'r → 长大人) is not complete double-pinyin syllables.
 +    auto word = first ? As<Phrase>(Candidate::GetGenuineCandidate(first)) : nullptr;
@@ -4026,10 +4167,204 @@ index 99e45117..8d85c58a 100644
 +      const double raw_dict_weight =
 +          (sent && !sent->components().empty()) ? sent->components().front().weight : word->entry().weight;
 +      const bool learned = word->type() == "user_phrase" || word->entry().commit_count > 0;
-+      const bool keep_first =
-+          n > 4 ? (!has_all_four_key_plan || !is_stitched_sentence || learned)
-+                : (!is_stitched_sentence && (learned || raw_dict_weight >= common_two_char_keep_first));
++      const bool keep_first = cyime::double_pinyin_aux::ShouldKeepPlainFirst(
++          n, planned.pure_reaches_n, evaluated.front().all_two_key_multi, is_stitched_sentence, learned,
++          raw_dict_weight, evaluated.front().best_entry_weight, kWordOverAuxChar);
 +      if (keep_first) {
++        head->Append(first);
++        plain->Next();
++      }
++    }
++  }
++  auto merged = New<UnionTranslation>();
++  *merged += head;
++  *merged += extra;
++  *merged += plain;
++  return New<DistinctTranslation>(merged);
++}
++
++// 全拼直接辅助 (12-13 off by default; 12-17 multi-char + phrase-tail): supports single/trailing 2-key shape,
++// multi-char embedded 2-key shape (xiaoldhao / xiaoldhaonz / nihaonzma), and phrase-tail 词辅 (xiaoheld / shijianom),
++// while guaranteeing ordinary full pinyin (whole input splits into syllables or code starts a syllable) never changes.
++an<Translation> ScriptTranslator::WithFullPinyinAutoAux(an<Translation> plain, const string& input,
++                                                        const Segment& segment, bool enable_user_dict,
++                                                        an<CyimeAuxQuery> active_aux) {
++  constexpr int kAutoAuxCandidates = 3;
++  const size_t n = input.size();
++  Prism& prism = *dict_->prism();
++  Table* table = dict_->primary_table().get();
++  auto normal_spelling = [&](const string& spelling, vector<SyllableId>* ids) {
++    int val = 0;
++    if (!prism.GetValue(spelling, &val)) return false;
++    bool found = false;
++    for (auto a = prism.QuerySpelling(val); !a.exhausted(); a.Next()) {
++      const auto& p = a.properties();
++      if (p.type != kNormalSpelling || p.is_correction) continue;
++      found = true;
++      if (!ids) break;
++      ids->push_back(a.syllable_id());
++    }
++    return found;
++  };
++  auto spelling = [&](size_t pos, size_t len) { return normal_spelling(input.substr(pos, len), nullptr); };
++  auto starts_syllable = [&](const string& code) {
++    vector<Prism::Match> found;
++    prism.ExpandSearch(code, &found, 1);
++    return !found.empty();
++  };
++  auto aux_fits = [&](size_t syl_pos, size_t syl_len, const string& code) {
++    const auto it = auto_aux_.find(code);
++    if (it == auto_aux_.end() || it->second.empty()) return false;
++    if (!table) return true;
++    vector<SyllableId> ids;
++    if (!normal_spelling(input.substr(syl_pos, syl_len), &ids)) return false;
++    for (SyllableId id : ids) {
++      for (auto words = table->QueryWords(id); !words.exhausted(); words.Next()) {
++        const auto* entry = words.entry();
++        if (!entry) continue;
++        const string text = table->GetEntryText(*entry);
++        const char* p = text.c_str();
++        const uint32_t cp = utf8::unchecked::next(p);
++        if (cp && *p == '\0' && it->second.count(cp)) return true;
++      }
++    }
++    return false;
++  };
++  hash_set<size_t> explicit_ends;
++  if (active_aux) {
++    for (const auto& er : active_aux->rules) {
++      if (!er.first && er.offset > segment.start && er.offset <= segment.start + n) {
++        explicit_ends.insert(er.offset - segment.start);
++      }
++    }
++  }
++  auto explicit_end = [&](size_t raw_end_pos) { return explicit_ends.count(raw_end_pos) != 0; };
++
++  const auto plans = cyime::full_pinyin_aux::FindShapePlans(input, spelling, starts_syllable, aux_fits, explicit_end);
++  if (plans.empty()) return plain;
++
++  const double dict_max_weight = AutoAuxTableMaxWeight();
++  const double full_aux_weight_floor = dict_max_weight + std::log(0.0005);
++  static const double kFullAuxWeightBoost = std::log(500.0);
++  static const double kHalfAuxWeightBoost = std::log(20.0);
++
++  struct PlanResult {
++    double best_weight = -1e100;
++    size_t order = 0;
++    vector<an<Candidate>> cands;
++  };
++  vector<PlanResult> evaluated;
++  for (size_t idx = 0; idx < plans.size(); ++idx) {
++    const auto& plan = plans[idx];
++    const size_t trimmed_end = segment.start + plan.trimmed.size();
++    const double extra_len = n > plan.trimmed.size() ? static_cast<double>(n - plan.trimmed.size()) : 0.0;
++    auto query = New<CyimeAuxQuery>();
++    if (active_aux) {
++      for (const auto& er : active_aux->rules) {
++        if (er.first && segment.start == 0) {
++          query->rules.push_back(er);
++        } else if (!er.first && er.offset > segment.start && er.offset <= segment.start + n) {
++          const size_t loc = er.offset - segment.start;
++          if (loc < plan.raw_to_trimmed.size() && plan.raw_to_trimmed[loc] != string::npos) {
++            CyimeAuxQuery::Rule mapped;
++            mapped.offset = segment.start + plan.raw_to_trimmed[loc];
++            mapped.chars = er.chars;
++            query->rules.push_back(std::move(mapped));
++          }
++        }
++      }
++    }
++    vector<std::pair<size_t, string>> preedit_ins;
++    preedit_ins.reserve(plan.rules.size());
++    double weight_boost = 0.0;
++    bool has_two_key = false;
++    bool rules_ok = true;
++    for (const auto& r : plan.rules) {
++      const auto it = auto_aux_.find(r.code);
++      if (it == auto_aux_.end() || it->second.empty()) {
++        rules_ok = false;
++        break;
++      }
++      CyimeAuxQuery::Rule rule;
++      rule.offset = segment.start + r.trimmed_offset;
++      rule.chars = it->second;
++      query->rules.push_back(std::move(rule));
++      if (!plan.is_phrase_tail_aux) preedit_ins.emplace_back(r.token_index, r.code);
++      if (r.code.size() >= 2) {
++        weight_boost += kFullAuxWeightBoost;
++        has_two_key = true;
++      } else {
++        weight_boost += kHalfAuxWeightBoost;
++      }
++    }
++    if (!rules_ok) continue;
++    auto alt = New<ScriptTranslation>(
++        this, nullptr, poet_.get(), plan.trimmed, segment.start, trimmed_end,
++        max_sentences_, sentence_cutoff_threshold_, engine_->schema()->config(),
++        name_space_ == "translator" ? engine_->context() : nullptr, engine_->schema());
++    alt->SetAux(query);
++    if (!alt->Evaluate(dict_.get(), enable_user_dict ? user_dict_.get() : NULL)) continue;
++    PlanResult res;
++    res.order = idx;
++    for (int scanned = 0; static_cast<int>(res.cands.size()) < kAutoAuxCandidates && scanned < 32 && !alt->exhausted();
++         ++scanned) {
++      auto cand = alt->Peek();
++      alt->Next();
++      if (!cand || cand->end() != trimmed_end) continue;
++      auto phrase = As<Phrase>(cand);
++      if (!phrase || phrase->is_predicitve_match() || phrase->fuzzy_spelling()) continue;
++      if (phrase->correction_marks().find('=') != string::npos) continue;
++      double boosted_weight = phrase->weight() + weight_boost;
++      if (has_two_key && boosted_weight < full_aux_weight_floor)
++        boosted_weight = full_aux_weight_floor + 0.1 * (boosted_weight - full_aux_weight_floor);
++      const double boosted_quality = (std::max)(cand->quality(), std::exp(boosted_weight) + initial_quality_ + 1.0);
++      const string formatted_preedit =
++          plan.is_phrase_tail_aux ? (phrase->preedit() + plan.trailing_raw_aux)
++                                  : InsertAuxIntoPreeditByToken(phrase->preedit(), preedit_ins);
++      phrase->ApplyAutoAux(segment.start + n, extra_len, boosted_weight, boosted_quality, formatted_preedit);
++      if (res.cands.empty()) res.best_weight = boosted_weight;
++      res.cands.push_back(cand);
++    }
++    if (!res.cands.empty()) evaluated.push_back(std::move(res));
++  }
++  if (evaluated.empty()) return plain;
++  std::stable_sort(evaluated.begin(), evaluated.end(), [](const PlanResult& a, const PlanResult& b) {
++    if (std::abs(a.best_weight - b.best_weight) > 1e-6) return a.best_weight > b.best_weight;
++    return a.order < b.order;
++  });
++
++  auto extra = New<FifoTranslation>();
++  int taken = 0;
++  const int first_plan_cap = evaluated.size() > 1 ? kAutoAuxCandidates - 1 : kAutoAuxCandidates;
++  for (const auto& cand : evaluated.front().cands) {
++    if (taken >= first_plan_cap) break;
++    extra->Append(cand);
++    ++taken;
++  }
++  for (size_t i = 1; i < evaluated.size() && taken < kAutoAuxCandidates; ++i) {
++    extra->Append(evaluated[i].cands.front());
++    ++taken;
++  }
++  for (size_t j = static_cast<size_t>(first_plan_cap);
++       j < evaluated.front().cands.size() && taken < kAutoAuxCandidates; ++j) {
++    extra->Append(evaluated.front().cands[j]);
++    ++taken;
++  }
++  if (taken == 0) return plain;
++  // A common or learned whole-input word (xiaold → 小老弟 by abbreviations) keeps the first place, as
++  // on 4-key double pinyin; a stitched sentence or a rare word does not.
++  auto head = New<FifoTranslation>();
++  if (plain && !plain->exhausted()) {
++    const auto first = plain->Peek();
++    auto word = first ? As<Phrase>(Candidate::GetGenuineCandidate(first)) : nullptr;
++    if (word && first->end() == segment.end && !word->is_predicitve_match() && word->type() != "completion" &&
++        word->correction_marks().find('=') == string::npos && !word->fuzzy_spelling()) {
++      const auto sent = As<Sentence>(word);
++      const bool stitched = sent && sent->size() > 1;
++      const double raw_weight =
++          (sent && !sent->components().empty()) ? sent->components().front().weight : word->entry().weight;
++      const bool learned = word->type() == "user_phrase" || word->entry().commit_count > 0;
++      if (!stitched && (learned || raw_weight >= dict_max_weight + std::log(0.0005))) {
 +        head->Append(first);
 +        plain->Next();
 +      }
@@ -4045,25 +4380,18 @@ index 99e45117..8d85c58a 100644
  int ScriptTranslator::core_word_length() const {
    if (max_word_length_ <= 0) {
      return core_word_length_;
-@@ -329,29 +987,54 @@ bool ScriptTranslator::ProcessSegmentOnCommit(CommitEntry& commit_entry,
-   bool recognized = Language::intelligible(phrase, this);
-   if (recognized) {
+@@ -331,6 +1061,10 @@ bool ScriptTranslator::ProcessSegmentOnCommit(CommitEntry& commit_entry,
      queue_.push_back(phrase);
-+    // CyIME: a candidate picked by hand (not the first one) wins next time (UserDictionary::PreferEntry).
-+    if (seg.selected_index > 0)
-+      picked_.push_back(phrase);
    }
  
++  // CyIME (2026-12-14): a pick by hand counts as one use, like taking the first candidate. Before, it also cut every
++  // other learned word of the reading to half its own recent weight (UserDictionary::PreferEntry, 10-27): two picks
++  // of 嘛 undid 40 of 吗, picking 吗 back cut 妈 as well. One reading's learned words now go by long-run use
++  // (UserDbValue::LongEvidence), so picking wrong once and picking back once weigh the same.
    if (!recognized || seg.status >= Segment::kConfirmed) {
      ConcatenatePhrases(commit_entry, queue_);
      queue_.clear();
-+    if (user_dict_)
-+      for (const auto& one : picked_)
-+        user_dict_->PreferEntry(one->entry());
-+    picked_.clear();
-   }
- 
-   return true;
+@@ -340,18 +1074,36 @@ bool ScriptTranslator::ProcessSegmentOnCommit(CommitEntry& commit_entry,
  }
  
  string ScriptTranslator::FormatPreedit(const string& preedit) {
@@ -4100,7 +4428,7 @@ index 99e45117..8d85c58a 100644
    return result;
  }
  
-@@ -393,12 +1076,15 @@ Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
+@@ -393,12 +1145,15 @@ Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
    Spans result;
    vector<size_t> vertices;
    vertices.push_back(start_);
@@ -4117,7 +4445,7 @@ index 99e45117..8d85c58a 100644
      result.set_vertices(std::move(vertices));
    }
    return result;
-@@ -413,12 +1099,28 @@ size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
+@@ -413,12 +1168,28 @@ size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
      if (inc->enabled)
        cache = &inc->syllable_cache;
    }
@@ -4149,7 +4477,7 @@ index 99e45117..8d85c58a 100644
    vector<bool> path_attributes;
    path_attributes.reserve(8);
  
-@@ -435,7 +1137,15 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
+@@ -435,7 +1206,15 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
            if (end_iter != start_iter->second.end()) {
              auto prop_iter = end_iter->second.find(id);
              if (prop_iter != end_iter->second.end()) {
@@ -4166,7 +4494,7 @@ index 99e45117..8d85c58a 100644
                return;
              }
            }
-@@ -446,7 +1156,7 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
+@@ -446,7 +1225,7 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
        // pop
        [&](SyllabifyTask* task, size_t depth) { path_attributes.pop_back(); }};
  
@@ -4175,7 +4503,7 @@ index 99e45117..8d85c58a 100644
      for (bool is_correction : path_attributes) {
        if (is_correction)
          return true;
-@@ -455,6 +1165,162 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
+@@ -455,6 +1234,162 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
    return false;
  }
  
@@ -4338,7 +4666,7 @@ index 99e45117..8d85c58a 100644
  string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
    const auto& delimiters = translator_->delimiters();
    std::stack<size_t> lengths;
-@@ -492,7 +1358,7 @@ string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
+@@ -492,7 +1427,7 @@ string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
  
  template <class Ptr, class Iter>
  static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
@@ -4347,7 +4675,7 @@ index 99e45117..8d85c58a 100644
           iter->second.Peek()->IsExactMatch();
  }
  
-@@ -508,7 +1374,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+@@ -508,7 +1443,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
      T9IncTimer pos0_timer("stage-eval-pos0");
      phrase_ =
          dict->Lookup(syllable_graph, 0, &translator_->blacklist(),
@@ -4357,7 +4685,7 @@ index 99e45117..8d85c58a 100644
      if (user_dict) {
        const size_t kUnlimitedDepth = 0;
        const size_t kNumSyllablesToPredictWord = 4;
-@@ -524,20 +1391,151 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+@@ -524,20 +1460,151 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
      phrase_iter_ = phrase_->rbegin();
    if (user_phrase_)
      user_phrase_iter_ = user_phrase_->rbegin();
@@ -4512,7 +4840,7 @@ index 99e45117..8d85c58a 100644
  
    bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
    DLOG(INFO) << "consumed: " << consumed
-@@ -545,8 +1543,23 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+@@ -545,8 +1612,23 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
               << ", has_reliable_user_phrase: " << has_reliable_user_phrase
               << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
    // make sentences when there is no exact-matching phrase candidate
@@ -4538,7 +4866,7 @@ index 99e45117..8d85c58a 100644
      if (max_sentences_ > 1)
        sentences_ = MakeSentences(dict, user_dict);
      else if (max_sentences_) {
-@@ -558,6 +1571,357 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+@@ -558,6 +1640,358 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
      }
    }
  
@@ -4795,7 +5123,8 @@ index 99e45117..8d85c58a 100644
 +                       t9_sentence_graph_, SentencesToMake(), sentence_cutoff_threshold_, exact_sentence_, rime_best,
 +                       &sentences_, t9_slip_whole_words_, t9_menu_sentences_ > 1 ? &menu_runners_up_ : nullptr,
 +                       model_built.empty() ? nullptr : &model_built, t9_model_sentences_rime_weight_,
-+                       &stray_decided, &built_fuzzy, std::max(0.0, t9_model_sentences_fuzzy_penalty_), t9_left_context_, t9_context_weight_, kv_ptr);
++                       &stray_decided, &built_fuzzy, std::max(0.0, t9_model_sentences_fuzzy_penalty_), t9_left_context_, t9_context_weight_, kv_ptr,
++                       T9RefiningSentences() ? t9_pause_eos_weight_ : 0.0);
 +    initials_ranked_ = initials_choice;
 +  }
 +  // With stray initials (Syllabifier::MarkStrayInitials) the typed reading only stands through initials weighed as
@@ -4896,7 +5225,7 @@ index 99e45117..8d85c58a 100644
    return !CheckEmpty();
  }
  
-@@ -599,8 +1963,9 @@ bool ScriptTranslation::Next() {
+@@ -599,8 +2033,9 @@ bool ScriptTranslation::Next() {
      }
    } while (enable_correction_ &&
             syllabifier_->IsCorrection(candidate_->code(),
@@ -4908,7 +5237,7 @@ index 99e45117..8d85c58a 100644
             ++correction_count_ > max_corrections_);
    if (!CheckEmpty()) {
      ++candidate_index_;
-@@ -647,11 +2012,26 @@ iter_incremented:
+@@ -647,11 +2082,26 @@ iter_incremented:
      candidate_ = nullptr;
      return false;
    }
@@ -4936,7 +5265,7 @@ index 99e45117..8d85c58a 100644
    const size_t full_code_length = end_of_input_ - start_;
    size_t user_phrase_code_length = 0;
    if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend()) {
-@@ -668,10 +2048,22 @@ iter_incremented:
+@@ -668,14 +2118,41 @@ iter_incremented:
            [this, full_code_length, phrase_code_length]() {
              UserDictEntryIterator& uter = user_phrase_iter_->second;
              DictEntryIterator& iter = phrase_iter_->second;
@@ -4959,7 +5288,26 @@ index 99e45117..8d85c58a 100644
                // 因對糾錯候選施加了較大懲罰, 通常結果爲 系統原文 > 用戶糾錯
                // 兩者皆糾錯時, 用戶詞的動態權重有助達成 用戶糾錯 > 系統糾錯
                return uter.Peek()->weight >= iter.Peek()->weight;
-@@ -705,7 +2097,17 @@ iter_incremented:
+             }
++            // CyIME (2026-12-14, nine keys 9474: learned 一说 医生 read as yi sh came before 意思 一起): a learned
++            // phrase the keys do not spell in full gives way to a dictionary phrase they do (learned_spelling.h).
++            if (cyime::LearnedPhraseYields(uter.Peek()->IsPredictiveMatch(), uter.Peek()->quality_len,
++                                           iter.Peek()->IsPredictiveMatch(), iter.Peek()->quality_len,
++                                           phrase_code_length))
++              return false;
++            // CyIME (learned_evidence.h): a learned word's weight is the dictionary's with its picks added, so the two
++            // lists are merged by weight like one list. Before, every learned word of these letters came before
++            // every dictionary word, whatever either weighed (14 keys: 太高了 picked once led 太好了 for good).
++            if (translator_->learned_evidence() && !iter.exhausted()) {
++              const bool user_exact = has_exact_match_phrase(user_phrase_, user_phrase_iter_, full_code_length);
++              const bool word_exact = has_exact_match_phrase(phrase_, phrase_iter_, full_code_length);
++              if (user_exact == word_exact)
++                return uter.Peek()->weight >= iter.Peek()->weight;
++            }
+             // 長詞聯想之前須至少出一個嚴格匹配的候選
+             // 故確定首選之際, 系統嚴格匹配 > 用戶長詞聯想
+             const int kNumExactMatchOnTop = 1;
+@@ -705,7 +2182,17 @@ iter_incremented:
        ++phrase_iter_;
        goto iter_incremented;
      }
@@ -4978,7 +5326,7 @@ index 99e45117..8d85c58a 100644
      DLOG(INFO) << "phrase '" << entry->text
                 << "', code length: " << phrase_code_length;
      candidate_source_ = kSysPhrase;
-@@ -725,7 +2127,7 @@ iter_incremented:
+@@ -725,7 +2212,7 @@ iter_incremented:
  }
  
  bool ScriptTranslation::CheckEmpty() {
@@ -4987,7 +5335,7 @@ index 99e45117..8d85c58a 100644
                  (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend()));
    return exhausted();
  }
-@@ -733,15 +2135,155 @@ bool ScriptTranslation::CheckEmpty() {
+@@ -733,15 +2220,197 @@ bool ScriptTranslation::CheckEmpty() {
  template <class QueryResult>
  void ScriptTranslation::EnrollEntries(
      map<int, DictEntryList>& entries_by_end_pos,
@@ -4997,6 +5345,14 @@ index 99e45117..8d85c58a 100644
      for (auto& y : *query_result) {
        DictEntryList& homophones = entries_by_end_pos[y.first];
 -      while (homophones.size() < translator_->max_homophones() &&
++      // CyIME (learned_evidence.h): the learned words of a span were enrolled first and counted against its places, so
++      // one picked word or character took the dictionary's own out of every sentence (的 是 了 with the weight of a
++      // learned word; 650 chat sentences with his dictionary: 544 right -> 507). With t9/learned_evidence_prior the
++      // dictionary's words take their places exactly as on a fresh install and the learned ones join them below.
++      DictEntryList learned_words;
++      const bool join_learned = translator_->learned_evidence() && !homophones.empty() &&
++          !std::is_same<QueryResult, UserDictEntryCollector>::value;
++      if (join_learned) learned_words.swap(homophones);
 +      size_t limit = translator_->max_homophones();
 +      // More words per span for sentences of short input (see ScriptTranslator::sentence_word_homophones_).
 +      if (translator_->sentence_word_homophones() > static_cast<int>(limit) && ShortInput())
@@ -5056,10 +5412,10 @@ index 99e45117..8d85c58a 100644
               !y.second.exhausted()) {
 +        if (!take_corrected()) break;
 +        if (enrolled == 0) first_weight = y.second.Peek()->weight;
-         homophones.push_back(y.second.Peek());
++        homophones.push_back(y.second.Peek());
 +        ++enrolled;
-         if (!y.second.Next())
-           break;
++        if (!y.second.Next())
++          break;
 +        skip_doubled();
 +      }
 +      const auto is_char = [](const string& text) {
@@ -5089,9 +5445,9 @@ index 99e45117..8d85c58a 100644
 +      const size_t chars = static_cast<size_t>(std::max(0, translator_->sentence_char_homophones()));
 +      while (typed_count() < chars && take_corrected() &&
 +             is_char(y.second.Peek()->text)) {
-+        homophones.push_back(y.second.Peek());
-+        if (!y.second.Next())
-+          break;
+         homophones.push_back(y.second.Peek());
+         if (!y.second.Next())
+           break;
 +        skip_doubled();
 +      }
 +      if (enable_correction_) {
@@ -5142,10 +5498,44 @@ index 99e45117..8d85c58a 100644
 +          }
 +          if (!y.second.Next()) break;
 +        }
++      }
++      if (join_learned) {
++        // A learned word the dictionary also put here stands in its place with the weight of both (never lower);
++        // the others go among the typed words by weight, corrected ones after everything. In a sentence the word
++        // weighs as a word in use, not as the pick of its own letters (DictEntry::sentence_weight).
++        for (const auto& learned : learned_words) {
++          an<DictEntry> word = learned;
++          if (learned->evidence > 0 && learned->sentence_weight != learned->weight) {
++            word = New<DictEntry>(*learned);
++            word->weight = learned->sentence_weight;
++          }
++          const auto same = std::find_if(homophones.begin(), homophones.end(), [&](const an<DictEntry>& entry) {
++            return entry->text == word->text && entry->code == word->code;
++          });
++          if (same != homophones.end()) {
++            if ((*same)->near_homophone) {
++              auto second = New<DictEntry>(*word);
++              second->near_homophone = word->weight < homophones.front()->weight;
++              *same = second;
++            } else {
++              *same = word;
++            }
++            continue;
++          }
++          if (enable_correction_ && syllabifier_->IsCorrection(word->code, y.first, start)) {
++            homophones.push_back(word);
++            continue;
++          }
++          const auto at = std::find_if(homophones.begin(), homophones.end(), [&](const an<DictEntry>& entry) {
++            return entry->weight < word->weight ||
++                   (enable_correction_ && syllabifier_->IsCorrection(entry->code, y.first, start));
++          });
++          homophones.insert(at, word);
++        }
        }
      }
    }
-@@ -761,16 +2303,66 @@ static bool has_completion_edge(const SyllableGraph& graph) {
+@@ -761,16 +2430,66 @@ static bool has_completion_edge(const SyllableGraph& graph) {
  }
  
  // 九键输入特征：纯数字串（用于限定增量回退诊断日志的输出范围）
@@ -5214,7 +5604,7 @@ index 99e45117..8d85c58a 100644
  bool ScriptTranslator::TryBeginIncremental(const string& input,
                                             UserDictionary* user_dict,
                                             size_t* old_interpreted) {
-@@ -806,7 +2398,7 @@ bool ScriptTranslator::TryBeginIncremental(const string& input,
+@@ -806,7 +2525,7 @@ bool ScriptTranslator::TryBeginIncremental(const string& input,
    if (miss) {
      // 仅诊断九键场景的回退（字母输入每键都会 miss，不打扰）；
      // glog 不进 logcat，用 android log 直出（tag 与 [TIMING] 一致）
@@ -5223,7 +5613,7 @@ index 99e45117..8d85c58a 100644
        T9_INC_LOG("T9 incremental MISS (%s): '%s'", miss, input.c_str());
      return false;
    }
-@@ -841,8 +2433,163 @@ void ScriptTranslator::CommitIncremental(const string& input,
+@@ -841,8 +2560,163 @@ void ScriptTranslator::CommitIncremental(const string& input,
      inc->lattice.reset();
  }
  
@@ -5387,7 +5777,7 @@ index 99e45117..8d85c58a 100644
    const auto& syllable_graph = syllabifier_->syllable_graph();
    const size_t interpreted = syllable_graph.interpreted_length;
    const string preceding = translator_->GetPrecedingText(start_);
-@@ -851,10 +2598,11 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
+@@ -851,10 +2725,11 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
    auto* inc = translator_->incremental_state();
    size_t old_interpreted = 0;
    const bool use_incremental =
@@ -5401,7 +5791,7 @@ index 99e45117..8d85c58a 100644
  
    if (use_incremental) {
      DLOG(INFO) << "T9 incremental MakeSentence: " << old_interpreted
-@@ -877,6 +2625,14 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
+@@ -877,6 +2752,14 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
        sentence->Offset(start_);
        sentence->set_syllabifier(syllabifier_);
      }
@@ -5416,7 +5806,7 @@ index 99e45117..8d85c58a 100644
      translator_->CommitIncremental(input, interpreted, user_dict, preceding,
                                     cacheable);
      return sentence;
-@@ -884,16 +2640,16 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
+@@ -884,16 +2767,16 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
  
    WordGraph graph = PrepareForMakingSentence(dict, user_dict);
    an<Sentence> sentence;
@@ -5435,7 +5825,7 @@ index 99e45117..8d85c58a 100644
    } else {
      sentence = poet_->MakeSentence(graph, interpreted, preceding);
    }
-@@ -901,12 +2657,23 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
+@@ -901,12 +2784,23 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
      sentence->Offset(start_);
      sentence->set_syllabifier(syllabifier_);
    }
@@ -5459,7 +5849,7 @@ index 99e45117..8d85c58a 100644
    const auto& syllable_graph = syllabifier_->syllable_graph();
    const size_t interpreted = syllable_graph.interpreted_length;
    const string preceding = translator_->GetPrecedingText(start_);
-@@ -915,10 +2682,11 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
+@@ -915,10 +2809,11 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
    auto* inc = translator_->incremental_state();
    size_t old_interpreted = 0;
    const bool use_incremental =
@@ -5473,7 +5863,7 @@ index 99e45117..8d85c58a 100644
  
    if (use_incremental) {
      // 多句 Poet 算法的 states 列表没有增量接口，但它在缓存图上整体
-@@ -928,11 +2696,18 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
+@@ -928,11 +2823,18 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
      T9IncTimer t("stage-inc-poet-multi");
      auto sentences = poet_->MakeSentences(
          inc->graph, interpreted, preceding,
@@ -5493,7 +5883,7 @@ index 99e45117..8d85c58a 100644
      translator_->CommitIncremental(input, interpreted, user_dict, preceding,
                                     cacheable);
      return sentences;
-@@ -946,11 +2721,21 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
+@@ -946,11 +2848,21 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
                                     cacheable);
    auto sentences = poet_->MakeSentences(
        inc && cacheable ? inc->graph : graph, interpreted, preceding,
@@ -5516,7 +5906,7 @@ index 99e45117..8d85c58a 100644
    return sentences;
  }
  
-@@ -980,13 +2765,16 @@ void ScriptTranslation::EnrollIncrementalBuckets(
+@@ -980,13 +2892,16 @@ void ScriptTranslation::EnrollIncrementalBuckets(
          max_span * kMaxSyllablesForUserPhraseQuery;
      const size_t min_start =
          old_interpreted > kReach ? old_interpreted - kReach : 0;
@@ -5534,15 +5924,15 @@ index 99e45117..8d85c58a 100644
      }
    }
    {
-@@ -999,8 +2787,198 @@ void ScriptTranslation::EnrollIncrementalBuckets(
+@@ -999,10 +2914,200 @@ void ScriptTranslation::EnrollIncrementalBuckets(
                                         &translator_->blacklist(), false,
                                         old_interpreted + 1);
      for (auto& kv : sys_buckets)
 -      EnrollEntries(inc->graph[kv.first], kv.second);
 +      EnrollEntries(inc->graph[kv.first], kv.second, kv.first);
-+  }
-+}
-+
+   }
+ }
+ 
 +// CyIME 辅助码 (2026-12-01). The keyboard sets the context property cyime_aux, one condition per line:
 +//   <offset>\t<characters>   the character whose syllable ends at input offset <offset> must be one of <characters>
 +//   ^\t<characters>          the first character of a word or sentence that starts this segment must be one of them
@@ -5722,7 +6112,7 @@ index 99e45117..8d85c58a 100644
 +  for (auto& sentence : sentences) {
 +    sentence->Offset(start_);
 +    sentence->set_syllabifier(syllabifier_);
-   }
++  }
 +  return sentences;
 +}
 +
@@ -5731,10 +6121,12 @@ index 99e45117..8d85c58a 100644
 +                                  [this](const an<Sentence>& s) { return !s || !AuxAllowsSentence(*s); }),
 +                   sentences_.end());
 +  if (sentences_.empty()) learned_first_ = false;
- }
- 
++}
++
  // 全量建图（上游 1.17.0 从 MakeSentence 抽出）；这里并入多源查询
-@@ -1011,24 +2989,44 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
+ // LookupAll（单次遍历收集全部 start 桶），供 MakeSentence 全量回退与
+ // MakeSentences 共用。
+@@ -1011,24 +3116,44 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
      UserDictionary* user_dict) {
    const int kMaxSyllablesForUserPhraseQuery = 5;
    const auto& syllable_graph = syllabifier_->syllable_graph();
@@ -5786,7 +6178,7 @@ index 99e45117..8d85c58a 100644
    return result;
  }
 diff --git a/src/rime/gear/script_translator.h b/src/rime/gear/script_translator.h
-index 28e4f3bf..ca7f0c14 100644
+index 28e4f3bf..316ce5cb 100644
 --- a/src/rime/gear/script_translator.h
 +++ b/src/rime/gear/script_translator.h
 @@ -7,6 +7,10 @@
@@ -5866,7 +6258,7 @@ index 28e4f3bf..ca7f0c14 100644
    string FormatPreedit(const string& preedit);
    string Spell(const Code& code);
    string GetPrecedingText(size_t start) const;
-@@ -72,31 +110,113 @@ class ScriptTranslator : public Translator,
+@@ -72,31 +110,125 @@ class ScriptTranslator : public Translator,
                           const string& preceding_text,
                           bool cacheable);
  
@@ -5884,6 +6276,9 @@ index 28e4f3bf..ca7f0c14 100644
 +  static void ParseAutoAuxTable(const string& table, hash_map<string, hash_set<uint32_t>>* out);
 +  an<Translation> WithAutoAux(an<Translation> plain, const string& input, const Segment& segment,
 +                              bool enable_user_dict, an<CyimeAuxQuery> active_aux = nullptr);
++  // CyIME 全拼直接辅助 (header "#qp"): complete full pinyin followed by a two-key shape code (xiaold).
++  an<Translation> WithFullPinyinAutoAux(an<Translation> plain, const string& input, const Segment& segment,
++                                        bool enable_user_dict, an<CyimeAuxQuery> active_aux);
 +  void RememberPrefixGraph(const string& input, const WordGraph& graph);
 +
    bool ConcatenatePhrases(CommitEntry& commit_entry,
@@ -5904,6 +6299,13 @@ index 28e4f3bf..ca7f0c14 100644
 +  // CyIME: t9/extra_corrections_pay_margin, see T9RescoreSentences (the choice among corrected sentences when the
 +  // typed letters hold stray initials). Off on a helper prism.
 +  bool extra_corrections_pay_margin() const { return extra_corrections_pay_margin_; }
++  // CyIME (learned_evidence.h): t9/learned_evidence_prior > 0, a learned word weighs as the dictionary's word with its
++  // picks added and gets nothing else: no place of a dictionary word in the sentence graph, no place before every
++  // dictionary word of the same letters.
++  bool learned_evidence() const { return learned_evidence_prior_ > 0; }
++  // t9/learned_evidence_share: the share of a learned word's bonus (DictEntry::evidence_bonus) the sentence choice
++  // adds to the word model's own estimate of the word.
++  double learned_evidence_share() const { return learned_evidence() ? learned_evidence_share_ : 0.0; }
 +  // CyIME: t9/stray_correction_margin, see T9RescoreSentences. Unset (and on a helper prism): -infinity.
 +  double stray_correction_margin() const { return stray_correction_margin_; }
 +  // CyIME: the scheme's own translator, not a helper prism (cyime_omission, read after a pause, whose readings are
@@ -5946,6 +6348,9 @@ index 28e4f3bf..ca7f0c14 100644
 +  // sentence with a neighbour-key slip elsewhere lost its right correction (9 of 2000).
 +  bool extra_letter_sentences_ = false;
 +  bool extra_corrections_pay_margin_ = false;
++  double learned_evidence_prior_ = 0.0;
++  double learned_evidence_share_ = 0.5;
++  double learned_code_prior_ = 0.0;
 +  double stray_correction_margin_ = -std::numeric_limits<double>::infinity();
 +  bool scheme_translator_ = false;
 +  int sentence_word_max_syllables_ = 0;
@@ -5975,7 +6380,6 @@ index 28e4f3bf..ca7f0c14 100644
    the<Poet> poet_;
    the<ScriptIncrementalState> incremental_;
    vector<an<Phrase>> queue_;
-+  vector<an<Phrase>> picked_;  // CyIME: picked by hand in this commit, preferred after it is saved
 +
 + private:
 +  bool PreparePrefixGraphCache(const string& input);
@@ -6014,6 +6418,28 @@ index 09748afa..f5a659ca 100644
      return kNoop;
    }
    if (key_event.ctrl() || key_event.alt() || key_event.super() ||
+diff --git a/src/rime/gear/simplifier.cc b/src/rime/gear/simplifier.cc
+index a2161c6..04bf856 100644
+--- a/src/rime/gear/simplifier.cc
++++ b/src/rime/gear/simplifier.cc
+@@ -181,13 +181,12 @@ Simplifier* SimplifierComponent::Create(const Ticket& ticket) {
+     return nullptr;
+   }
+   if (opencc_config_path.is_relative()) {
+-    path user_config_path = Service::instance().deployer().user_data_dir;
++    // CyIME: only the deployed set in use (the shared data directory), never
++    // the files being edited in the user data directory: an index compiled from
++    // one version must not be read with the tables of another.
+     path shared_config_path = Service::instance().deployer().shared_data_dir;
+-    (user_config_path /= "opencc") /= opencc_config_path;
+     (shared_config_path /= "opencc") /= opencc_config_path;
+-    if (exists(user_config_path)) {
+-      opencc_config_path = user_config_path;
+-    } else if (exists(shared_config_path)) {
++    if (exists(shared_config_path)) {
+       opencc_config_path = shared_config_path;
+     }
+   }
 diff --git a/src/rime/gear/table_translator.cc b/src/rime/gear/table_translator.cc
 index 67bc2292..e917a348 100644
 --- a/src/rime/gear/table_translator.cc

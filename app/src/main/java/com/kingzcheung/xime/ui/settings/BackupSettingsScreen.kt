@@ -190,16 +190,13 @@ fun BackupSettingsContent(onBack: () -> Unit, onOpenWebDav: () -> Unit = {}) {
         busyOp = "import"
         message = null
         scope.launch {
-            val probeBytes = withContext(Dispatchers.IO) {
+            // 先认是不是那两种 JSON 备份：循环读满，不限 64 KB（12-13 P0 排查：大一点的按键/跨端备份以前认不出）。
+            val jsonKind = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val head = ByteArray(64 * 1024)
-                        val n = input.read(head)
-                        if (n > 0) head.copyOf(n) else ByteArray(0)
-                    }
+                    context.contentResolver.openInputStream(uri)?.use { input -> BackupManager.probeJsonBackupKind(input) }
                 }.getOrNull()
             }
-            if (probeBytes != null && probeBytes.size < 64 * 1024 && BackupManager.isKeySettingsBackupJson(probeBytes)) {
+            if (jsonKind == KeySettingsBackup.FORMAT) {
                 val keyResult = runCatching { withContext(Dispatchers.IO) { KeySettingsBackup.readFrom(context, uri) } }
                 busyOp = null
                 keyResult.fold(
@@ -213,7 +210,7 @@ fun BackupSettingsContent(onBack: () -> Unit, onOpenWebDav: () -> Unit = {}) {
                 )
                 return@launch
             }
-            if (probeBytes != null && probeBytes.size < 64 * 1024 && BackupManager.isPortableBackupJson(probeBytes)) {
+            if (jsonKind == BackupManager.PORTABLE_JSON_KIND) {
                 val portableResult = runCatching { withContext(Dispatchers.IO) { PortableBackupIO.read(context, uri) } }
                 busyOp = null
                 portableResult.fold(
@@ -240,7 +237,7 @@ fun BackupSettingsContent(onBack: () -> Unit, onOpenWebDav: () -> Unit = {}) {
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("从备份恢复") },
-            text = { Text("备份里的设置和词库会覆盖现在的，剪贴板记录会合并。") },
+            text = { Text("备份里的设置和词库会覆盖现在的，剪贴板记录和打字统计会合并。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingImport = null
@@ -306,7 +303,7 @@ fun BackupSettingsContent(onBack: () -> Unit, onOpenWebDav: () -> Unit = {}) {
                         onCheckedChange = { includeClipboardHistory = it; BackupChoices.setIncludeClipboardHistory(context, it) }
                     )
                     Text(
-                        text = "手机 ZIP 备份总会包含设置、主题、布局和固定的剪贴板记录。不含插件、模型、图片和密码。",
+                        text = "手机 ZIP 备份总会包含设置、主题、布局、打字统计和固定的剪贴板记录。不含插件、模型、图片和密码。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)

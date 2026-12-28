@@ -28,6 +28,8 @@ class VoicePillContinuousTest {
     @get:Rule val rule = createComposeRule()
 
     private fun setPill(continuous: Boolean?, onChange: (Boolean) -> Unit = {}) {
+        // 悬浮条上的语言键用键帽字体；单独跑这个类时没有前面的测试替它初始化。
+        AppFonts.initialize(androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>())
         rule.setContent {
             Box(Modifier.size(400.dp, 300.dp)) {
                 VoiceCollapsedPill(

@@ -12,8 +12,8 @@ import android.view.inputmethod.InputContentInfo
  * 宿主输入连接外面包的一层，所有调用照原样转给宿主，只有一处不同：
  * 问光标前文字（getTextBeforeCursor，不带样式）时，[memory] 里有确定的答案就直接给，不再同步等宿主。
  *
- * 为此每个会改宿主文字的调用都先记进 [memory]：commitText(…, 1) 接到已知文字后面，其余一律让它作废。
- * 带 TextAttribute 的重载、replaceText、手写手势本输入法不调用，未单独处理（会原样转给宿主，不更新 [memory]）。
+ * 为此每个会改宿主文字的调用都先记进 [memory]：commitText(…, 1) 接到已知文字后面，其余（含手写编辑手势）一律让它作废。
+ * 带 TextAttribute 的重载、replaceText 本输入法不调用，未单独处理（会原样转给宿主，不更新 [memory]）。
  */
 internal class TrackedInputConnection(internal val base: InputConnection) : InputConnectionWrapper(base, false) {
     internal val memory = EditorTextMemory()
@@ -93,6 +93,16 @@ internal class TrackedInputConnection(internal val base: InputConnection) : Inpu
         memory.edited()
         // 授权图片读取时框架拿 currentInputConnection 和发起调用的原连接比身份，对不上就不授权。
         return withRawConnection { super.commitContent(inputContentInfo, flags, opts) }
+    }
+
+    @androidx.annotation.RequiresApi(34)
+    override fun performHandwritingGesture(
+        gesture: android.view.inputmethod.HandwritingGesture,
+        executor: java.util.concurrent.Executor?,
+        consumer: java.util.function.IntConsumer?,
+    ) {
+        memory.edited()
+        super.performHandwritingGesture(gesture, executor, consumer)
     }
 
     override fun closeConnection() {

@@ -234,6 +234,8 @@ fun KeyboardLayoutScreen(
                     callbacks = callbacks,
                     inputProfile = uiState.inputProfile,
                     enterKeyText = uiState.enterKeyText,
+                    // 笔画键盘的空格以前写死「空格」：换到笔画不闪布局名，「空格上的布局名换布局后淡出」关了也不写（12-17）。
+                    schemaName = uiState.schemaName,
                 )
             }
 

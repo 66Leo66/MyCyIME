@@ -53,6 +53,8 @@ import com.kingzcheung.xime.ui.menubar.CLIPBOARD_CARD_TEXT_SIZE_CHOICES
 import com.kingzcheung.xime.ui.menubar.CLIPBOARD_CARD_TEXT_SIZE_KEY
 import com.kingzcheung.xime.ui.menubar.CLIPBOARD_CLOSE_AFTER_PASTE_KEY
 import com.kingzcheung.xime.ui.menubar.CLIPBOARD_PASTE_TO_TOP_KEY
+import com.kingzcheung.xime.ui.menubar.CLIPBOARD_SNIPPETS_KEY
+import com.kingzcheung.xime.ui.menubar.clipboardShowsSnippets
 import com.kingzcheung.xime.ui.menubar.clipboardCardTextPercent
 import com.kingzcheung.xime.ui.menubar.clipboardClosesAfterPaste
 
@@ -138,6 +140,7 @@ private fun ClipboardLookSettings(onNavigateToGroups: () -> Unit) {
         images.refresh()
         list = prefs.getBoolean(CLIPBOARD_LIST_LAYOUT_KEY, false)
         listPreviewLines = clipboardListPreviewLines(prefs.getInt(CLIPBOARD_LIST_PREVIEW_LINES_KEY, 1))
+        textPercent = clipboardCardTextPercent(prefs.getInt(CLIPBOARD_CARD_TEXT_SIZE_KEY, 100))
         photosWanted = images.recentPhotosWanted()
     }
     val recent = when {
@@ -175,7 +178,12 @@ private fun ClipboardLookSettings(onNavigateToGroups: () -> Unit) {
         SettingsChoiceRow("文字大小", "只改剪贴板里的字，候选和按键不变") {
             SettingsStepSlider(CLIPBOARD_CARD_TEXT_SIZE_CHOICES, textPercent,
                 label = { when (it) { 100 -> "标准"; 115 -> "较大"; 130 -> "大"; else -> "特大" } }, default = 100,
-                tag = "clipboard-card-text", onChange = { textPercent = it },
+                tag = "clipboard-card-text", onChange = {
+                    if (textPercent != it) {
+                        textPercent = it
+                        prefs.edit().putInt(CLIPBOARD_CARD_TEXT_SIZE_KEY, it).apply()
+                    }
+                },
                 onCommit = { prefs.edit().putInt(CLIPBOARD_CARD_TEXT_SIZE_KEY, it).apply() },
                 start = { Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Text("A", fontSize = 13.sp) } },
                 end = { Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Text("A", fontSize = 22.sp) } })
@@ -229,6 +237,7 @@ private fun ClipboardPasteSettings() {
     var keepBarOnDelete by remember { mutableStateOf(prefs.getBoolean(CLIPBOARD_BAR_KEEP_ON_DELETE_KEY, false)) }
     var showInBar by remember { mutableStateOf(clipboardShowsInCandidateBar(context)) }
     var pasteToTop by remember { mutableStateOf(prefs.getBoolean(CLIPBOARD_PASTE_TO_TOP_KEY, false)) }
+    var snippets by remember { mutableStateOf(clipboardShowsSnippets(prefs)) }
     SettingsSection(title = "粘贴", content = {
         // #929：默认关＝和以前一样（退格先收起建议条）；打开后才是「只删字、同音字优先、框空才收、验证码 10 秒」。
         SettingsToggleItem(
@@ -271,6 +280,17 @@ private fun ClipboardPasteSettings() {
             onCheckedChange = {
                 pasteToTop = it
                 prefs.edit().putBoolean(CLIPBOARD_PASTE_TO_TOP_KEY, it).apply()
+            },
+        )
+        // 他 12-13（参照微信输入法）：复制一大段后直接点出里面的一小段。默认开。
+        SettingsToggleItem(
+            icon = Icons.TwoTone.ContentPaste,
+            title = "记录下显示可点的片段",
+            subtitle = "网址、号码、邮箱、短语、英文词组拆成小块，点一下只上屏那一段",
+            checked = snippets,
+            onCheckedChange = {
+                snippets = it
+                prefs.edit().putBoolean(CLIPBOARD_SNIPPETS_KEY, it).apply()
             },
         )
     })

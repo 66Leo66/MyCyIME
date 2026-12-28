@@ -139,28 +139,34 @@ object SchemaManifestManager {
      *
      * @param newFileSha256 待安装方案中各目标文件的 sha256 映射。
      *   从市场包的归档内容计算得到，而非从 rime/ 目录下已有文件计算。
+     * @param overwriteUserConfig 为 true 时（本地主动导入压缩包），会覆盖的个人配置
+     *   （如 `xime.custom.yaml`、`<schema>.custom.yaml`、`themes/`）也纳入冲突列表，避免静默整份替换（#1122）。
      */
     suspend fun detectConflicts(
         context: Context,
         schemeId: String,
         targetFiles: List<String>,
         newFileSha256: Map<String, String> = emptyMap(),
+        overwriteUserConfig: Boolean = false,
     ): List<FileConflictInfo> = withContext(Dispatchers.IO) {
         val registry = loadRegistry(context)
         val files = registry.optJSONObject("files") ?: JSONObject()
         val conflicts = mutableListOf<FileConflictInfo>()
         for (fileName in targetFiles) {
+            if (isProtectedSystemFile(fileName)) continue
             val target = safeTarget(SchemaManager.getRimeDir(context), fileName)
-            if (!target.isFile || isUserDataFile(fileName)) continue
+            val willOverwriteUserConfig = overwriteUserConfig && isImportableUserConfig(fileName)
+            if (!target.isFile || (isUserDataFile(fileName) && !willOverwriteUserConfig)) continue
             val existingHash = fileSha256(target) ?: error("无法校验 $fileName")
             val newHash = newFileSha256[fileName] ?: continue
             val entry = files.optJSONObject(fileName)
             val owners = entry?.optJSONArray("claimedBy")?.let(::jsonArrayToList).orEmpty()
-            // 单包升级可以替换自身未修改的文件；共有或用户改写文件必须单独确认。
-            val ownUnmodified = owners == listOf(schemeId) && existingHash == entry?.optString("sha256")
+            // 单包升级可以替换自身未修改的文件；共有、用户改写文件或本地导入会覆盖的个人配置必须单独确认。
+            val ownUnmodified = !willOverwriteUserConfig && owners == listOf(schemeId) && existingHash == entry?.optString("sha256")
             if (existingHash != newHash && !ownUnmodified) {
+                val defaultOwner = if (willOverwriteUserConfig) "个人配置" else "本地文件"
                 conflicts.add(FileConflictInfo(fileName, existingHash, newHash,
-                    owners.filter { it != LOCAL_OWNER }.ifEmpty { listOf("本地文件") }))
+                    owners.filter { it != LOCAL_OWNER }.ifEmpty { listOf(defaultOwner) }))
             }
         }
         conflicts
@@ -431,7 +437,8 @@ object SchemaManifestManager {
                         saveRegistry(context, registry)
                         deleteManifest(context, schemeId)
                         // 删掉的方案、词库在 build 里的编译产物一起删（11-17 平板卸载万象后 build 里还剩 17 个）。
-                        val cleaned = removeBuildArtifacts(SchemaManager.getRimeDir(context), changes.filterValues { it == null }.keys)
+                        val cleaned = removeBuildArtifacts(SchemaManager.getRimeDir(context),
+                            com.kingzcheung.xime.rime.RimePaths.candidateBuild(context), changes.filterValues { it == null }.keys)
                         if (cleaned > 0) Log.i(TAG, "Removed $cleaned build artifacts of $schemeId")
                     } catch (failure: Exception) {
                         for ((name, hash) in backups) {
@@ -452,10 +459,9 @@ object SchemaManifestManager {
 
     /**
      * [removedSources] 是卸载时删掉的源文件（rime 目录下的相对路径）。按文件名去掉 .schema.yaml / .dict.yaml / .yaml
-     * 得到名字，删掉 build 里同名的编译产物。rime 目录顶层同名的方案、词库、配置还在（别的包也在用）时不删。
+     * 得到名字，删掉 [build]（正在编的那份）里同名的编译产物。rime 目录顶层同名的方案、词库、配置还在（别的包也在用）时不删。
      */
-    internal fun removeBuildArtifacts(rimeDir: File, removedSources: Collection<String>): Int {
-        val build = File(rimeDir, "build")
+    internal fun removeBuildArtifacts(rimeDir: File, build: File, removedSources: Collection<String>): Int {
         if (!build.isDirectory) return 0
         var removed = 0
         for (path in removedSources) {

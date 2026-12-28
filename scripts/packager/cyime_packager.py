@@ -72,6 +72,15 @@ def ime_label_ok(manifest_tree: str) -> bool:
     return bool(re.search(r'android:label\([^)]*\)="CyIME"', service))
 
 
+def ime_direct_boot_ok(manifest_tree: str) -> bool:
+    """P0-AND-09: XimeInputMethodService must declare android:directBootAware=true for lockscreen password unlock."""
+    part = manifest_tree.split('XimeInputMethodService"', 1)
+    if len(part) < 2:
+        return False
+    service = manifest_tree[:len(part[0])].rsplit("E: service", 1)[-1] + part[1].split("E: ", 1)[0]
+    return bool(re.search(r"android:directBootAware\([^)]*\)=\(type 0x12\)(?:0xffffffff|0x1)\b", service))
+
+
 def friend_violations(names: list[str], t9_sha256: str | None, public_sha256: str | None,
                       private_sha256: str | None, manifest_tree: str) -> list[str]:
     """Friend package (docs/development/friend-pack-spec.md): normal app, all models bundled, public T9 model only."""
@@ -622,6 +631,152 @@ def public_violations(names: list[str], texts: dict[str, bytes]) -> list[str]:
     return problems
 
 
+P0_SAFETY_TEST_CLASSES = (
+    "com.kingzcheung.xime.safety.P0SafetyAuditTest",
+    "com.kingzcheung.xime.service.DirectBootGateTest",
+    "com.kingzcheung.xime.service.HardwareKeyboardSystemGateTest",
+    "com.kingzcheung.xime.ui.render.ExtremeGeometryFuzzTest",
+    "com.kingzcheung.xime.ui.render.OneHandedSideRailRenderTest",
+    "com.kingzcheung.xime.platform.PlatformApiGuardTest",
+)
+
+P1_REGRESSION_TEST_CLASSES = (
+    "com.kingzcheung.xime.settings.LayoutCheckGuardTest",
+    "com.kingzcheung.xime.settings.LayoutFeatureMatrixTest",
+    "com.kingzcheung.xime.ui.keyboard.KeyButtonCrossLayoutSwipeTest",
+    "com.kingzcheung.xime.ui.keyboard.CustomMergedSwipeTest",
+    "com.kingzcheung.xime.rime.AuxCodeSessionTest",
+    "com.kingzcheung.xime.service.DirectAuxCodeTest",
+    "com.kingzcheung.xime.settings.AuxCodeTablesTest",
+    "com.kingzcheung.xime.service.HardwareCandidateNavigationTest",
+    "com.kingzcheung.xime.service.HardwareGamePassthroughTest",
+    "com.kingzcheung.xime.service.InlineSuggestionLifecycleTest",
+    "com.kingzcheung.xime.ui.keyboard.AutofillPagesTest",
+    "com.kingzcheung.xime.settings.BackupManagerTest",
+    "com.kingzcheung.xime.settings.KeySettingsBackupTest",
+    "com.kingzcheung.xime.settings.StorageStatsTest",
+    "com.kingzcheung.xime.clipboard.ClipboardGroupKeepTest",
+    "com.kingzcheung.xime.ui.menubar.ClipboardCardLinesTest",
+    "com.kingzcheung.xime.model.CandidateModelInstallationTest",
+    "com.kingzcheung.xime.ui.settings.SettingsSearchCoverageTest",
+)
+
+# 门禁测试按名字认：*GateTest / *GuardTest / *MatrixTest / *CoverageTest / *MustPassTest。写进仓库就是发版门禁，
+# 不用再记得往上面两张表里加（12-14 审计：18 个门禁只有 6 个在表里，其余 12 个发版时从不跑）。
+GATE_TEST_NAME = re.compile(r"(?:Gate|Guard|Matrix|Coverage|MustPass)Test\.kt$")
+
+
+def discover_gate_tests(root: Path) -> tuple[str, ...]:
+    """Every unit test class under app/src/test/java whose file name marks it as a gate, as a --tests filter."""
+    base = Path(root) / "app/src/test/java"
+    found = []
+    if base.is_dir():
+        for path in sorted(base.rglob("*Test.kt")):
+            if not GATE_TEST_NAME.search(path.name):
+                continue
+            package = re.search(r"(?m)^package\s+([\w.]+)", path.read_text(encoding="utf-8", errors="ignore"))
+            if package:
+                found.append(f"{package.group(1)}.{path.stem}")
+    return tuple(found)
+
+
+def release_test_suite(root: Path, tier: str) -> tuple[str, ...]:
+    listed = P0_SAFETY_TEST_CLASSES + (P1_REGRESSION_TEST_CLASSES if tier == "p1" else ())
+    return tuple(dict.fromkeys(listed + discover_gate_tests(root)))
+
+
+CRITICAL_RELEASE_ARTERIES = {
+    "keyboard_ui": "app/src/main/java/com/kingzcheung/xime/ui/keyboard/",
+    "ime_service": "app/src/main/java/com/kingzcheung/xime/service/",
+    "native_engine": "app/src/main/jni/",
+    "rime_assets": "app/src/main/assets/",
+    "backup_storage": "app/src/main/java/com/kingzcheung/xime/settings/Backup",
+    "glide_decoder": "app/src/main/java/com/kingzcheung/xime/glide/",
+    "speech_asr": "app/src/main/java/com/kingzcheung/xime/speech/",
+}
+
+
+def classify_release_blast_radius(changed_files: list[str]) -> dict:
+    """Risk-tier a release by changed production files & touched critical subsystems (LOW / MEDIUM / HIGH)."""
+    prod = sorted({f.strip() for f in changed_files if f.strip().startswith("app/src/main/")})
+    arteries = sorted(
+        name for name, prefix in CRITICAL_RELEASE_ARTERIES.items() if any(f.startswith(prefix) for f in prod)
+    )
+    n = len(prod)
+    if n > 30 or (n > 20 and len(arteries) >= 2):
+        tier = "HIGH"
+    elif n > 15 or len(arteries) >= 2:
+        tier = "MEDIUM"
+    else:
+        tier = "LOW"
+    return {"tier": tier, "coreFiles": n, "arteries": arteries}
+
+
+def parse_dexdump_registers(dexdump_output: str) -> tuple[int, list[str], list[str]]:
+    """Scan dexdump output for parameterized methods (ins > 0) whose total registers exceed 256 (R8 VerifyError P0)."""
+    max_param_reg = 0
+    fatals: list[str] = []
+    warns: list[str] = []
+    cls_desc = ""
+    method_name = ""
+    registers = -1
+    for line in dexdump_output.splitlines():
+        s = line.strip()
+        if s.startswith("Class descriptor"):
+            cls_desc = s.split(":", 1)[1].strip().strip("'")
+        elif s.startswith("name") and ":" in s:
+            method_name = s.split(":", 1)[1].strip().strip("'")
+        elif s.startswith("registers") and ":" in s:
+            try:
+                registers = int(s.split(":", 1)[1].strip())
+            except ValueError:
+                registers = -1
+        elif s.startswith("ins") and ":" in s and registers >= 0:
+            try:
+                ins = int(s.split(":", 1)[1].strip())
+            except ValueError:
+                ins = 0
+            if ins > 0:
+                if registers > max_param_reg:
+                    max_param_reg = registers
+                label = f"{cls_desc}.{method_name} (registers={registers}, ins={ins})"
+                if registers > 256:
+                    fatals.append(label)
+                elif registers >= 248:
+                    warns.append(label)
+            registers = -1
+    return max_param_reg, fatals, warns
+
+
+def check_apk_r8_registers(dexdump: Path, apk_path: Path, runner) -> tuple[int, list[str]]:
+    """Extract classes*.dex from a Release APK and enforce parameterized method registers <= 256."""
+    import tempfile
+    import zipfile
+
+    max_param_reg = 0
+    fatals: list[str] = []
+    warns: list[str] = []
+    with zipfile.ZipFile(apk_path) as zf, tempfile.TemporaryDirectory(prefix="cyime-dexcheck-") as tmp:
+        dex_names = sorted(n for n in zf.namelist() if re.fullmatch(r"classes\d*\.dex", n))
+        if not dex_names:
+            raise DeliveryError(f"{apk_path.name} 中未找到 classes*.dex。")
+        for dex_name in dex_names:
+            dex_file = Path(tmp) / dex_name
+            dex_file.write_bytes(zf.read(dex_name))
+            out = runner.run([str(dexdump), str(dex_file)], timeout=180)
+            m_reg, f_list, w_list = parse_dexdump_registers(out)
+            if m_reg > max_param_reg:
+                max_param_reg = m_reg
+            fatals.extend(f_list)
+            warns.extend(w_list)
+    if fatals:
+        raise DeliveryError(
+            "R8 寄存器门禁阻断：带参方法总寄存器超过 256（正式包运行必触发 VerifyError 崩溃）：\n  "
+            + "\n  ".join(fatals[:10])
+        )
+    return max_param_reg, warns
+
+
 class Packager(ad.Delivery):
     def __init__(self, root: Path, opts: BuildOptions, runner=None, config=None):
         self.p = opts
@@ -649,6 +804,9 @@ class Packager(ad.Delivery):
         self.state.setdefault("builds", {})
         self.staging = Staging(self.root, self.model, self.work)
         self.rerank_staging = RerankStaging(self.root, self.rerank, self.work)
+        # 作者的设备装的就是公开包（11-24）：装到设备的包不带私人九键模型、私人释义。老人包另有规格。
+        if opts.install and not opts.audience and (opts.private_gloss or opts.t9_model == "@best_private"):
+            raise DeliveryError("装到设备的包要和公开包一样：不带私人九键模型（@best_private）和私人释义包。")
         self.gloss = None
         if opts.private_gloss:
             if opts.audience or opts.publish:
@@ -824,6 +982,8 @@ class Packager(ad.Delivery):
         manifest = self.r.run([self.aapt, "dump", "xmltree", path, "AndroidManifest.xml"])
         if not ime_label_ok(manifest):
             raise DeliveryError("输入法服务没有写死的名字“CyIME”，系统设置可能显示成类名。")
+        if not ime_direct_boot_ok(manifest):
+            raise DeliveryError("P0-AND-09：输入法服务缺少 android:directBootAware=true，重启未解锁时无法输入复杂锁屏密码。")
         import zipfile
         with zipfile.ZipFile(path) as apk:
             names = apk.namelist()
@@ -859,6 +1019,18 @@ class Packager(ad.Delivery):
         receipt_path = self.receipt_path(self.edition)
         receipt = ad.read_json(receipt_path)
         receipt["inputData"] = data
+        if self.kind == "release":
+            exe_name = "dexdump.exe" if os.name == "nt" else "dexdump"
+            dexdump = Path(self.aapt).parent / exe_name
+            if not dexdump.is_file():
+                found = shutil.which(exe_name)
+                dexdump = Path(found) if found else dexdump
+            if not dexdump.is_file():
+                raise DeliveryError("SDK build-tools 缺少 dexdump，无法执行正式包 R8 寄存器门禁。")
+            max_reg, warns = check_apk_r8_registers(dexdump, Path(path), self.r)
+            receipt["r8MaxParamRegisters"] = max_reg
+            warn_note = f"（高水位 >=248：{len(warns)} 个）" if warns else ""
+            say(f"[VERIFY] R8 寄存器门禁通过：带参方法峰值寄存器 {max_reg} <= 256{warn_note}。")
         ad.write_json(receipt_path, receipt)
         say(f"[VERIFY] 九键模型：{self.model.name if self.model else '无'}；私人释义：{'有' if self.gloss else '无'}；"
             f"中文联想：公共基础表，分类词库 {len(data['builtinCellDictionaries'])} 个。"
@@ -882,9 +1054,61 @@ class Packager(ad.Delivery):
         return f"手写训练题库已放到设备 {target}：" + "、".join(f.name for f in files)
 
     # -- publication -----------------------------------------------------
+    def release_blast_radius(self) -> dict:
+        try:
+            tags = [t.strip() for t in self.git("tag", "--sort=-creatordate").splitlines() if t.strip() and t.strip() != self.version]
+        except DeliveryError:
+            tags = []
+        base_tag = tags[0] if tags else None
+        if not base_tag:
+            return {"baseTag": None, **classify_release_blast_radius([])}
+        diff = self.git("diff", "--name-only", f"{base_tag}..HEAD", "--", "app/src/main")
+        return {"baseTag": base_tag, **classify_release_blast_radius(diff.splitlines())}
+
+    def p0_safety_gate(self, tier: str = "p1"):
+        suite = release_test_suite(self.root, tier)
+        gate_file = self.work / "p0-safety-gate.json"
+        if gate_file.is_file():
+            try:
+                recorded = ad.read_json(gate_file)
+            except (OSError, ValueError):
+                recorded = {}
+            # 回执要同一个提交、同一组测试：新加的门禁不能借旧回执跳过。
+            if (recorded.get("commit") == self.commit
+                    and recorded.get("passed") is True
+                    and recorded.get("suite") == list(suite)
+                    and (recorded.get("tier") == "p1" or recorded.get("tier") == tier)):
+                say(f"[PUBLISH] P0/P1 发布质量门禁回执已就绪（tier={recorded.get('tier', 'p0')}，commit {self.commit[:8]}）。")
+                return
+        say(f"[PUBLISH] 正在执行公开发版前强制 {tier.upper()} 事前安全与回归单测门禁（共 {len(suite)} 个核心测试类）…")
+        gradlew = self.root / ("gradlew.bat" if os.name == "nt" else "gradlew")
+        cmd = [str(gradlew), ":app:testDebugUnitTest", "--no-daemon", "--max-workers=2"]
+        for cls in suite:
+            cmd.extend(["--tests", cls])
+        self.r.run(cmd, timeout=1800, live=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        ad.write_json(gate_file, {"commit": self.commit, "version": self.version, "tier": tier, "passed": True,
+                                  "suite": list(suite)})
+        say(f"[PUBLISH] {tier.upper()} 事前安全与回归单测门禁全部通过（commit {self.commit[:8]}）。")
+
+    def publication_gate(self, editions):
+        super().publication_gate(editions)
+        blast = self.release_blast_radius()
+        artery_note = "、".join(blast["arteries"]) if blast["arteries"] else "无核心动脉变更"
+        say(f"[RISK-TIER: {blast['tier']}] 相对 {blast['baseTag'] or '初始'} 改动生产文件 {blast['coreFiles']} 个（触及：{artery_note}）。")
+        if blast["tier"] == "HIGH" and not self.p.prerelease:
+            say("[MANDATE] 高风险变更规模（HIGH）：发布 Latest 前请确认已完成只读 GPT 红队挑刺及测试包/Pre-release 真机缓冲验证。")
+        for edition in editions:
+            receipt = ad.read_json(self.receipt_path(edition))
+            max_reg = receipt.get("r8MaxParamRegisters")
+            if not isinstance(max_reg, int) or max_reg > 256:
+                raise DeliveryError(f"{edition} 构建回执缺少有效的 R8 寄存器门禁记录（r8MaxParamRegisters={max_reg}）。")
+        self.p0_safety_gate(tier="p1")
+
     def publish(self, artifacts):
         self.stage("PUBLISH")
         self.publication_gate([a["edition"] for a in artifacts])
+        self.require_p0_gate(artifacts)
         self.check_remote_tag()
         info = self.release_info()
         if info is None:

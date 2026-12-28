@@ -242,6 +242,9 @@ object SchemaManager {
         val resourcesOnly: Boolean = false,
         /** 包里有、但因为是已有的个人配置而保留原文件没覆盖的文件，要告诉用户。 */
         val keptExistingFiles: List<String> = emptyList(),
+        val canInstallWithoutUserConfig: Boolean = false,
+        /** 装上了、但要告诉用户的事（包自带的标点表为什么没用上等），每条一行。 */
+        val notes: List<String> = emptyList(),
     )
 
     /**
@@ -258,6 +261,7 @@ object SchemaManager {
         resolveDepUrl: (String) -> String? = { null },
         switchEnabled: Boolean = true,
         replaceConflictingFiles: Boolean = false,
+        overwriteUserConfig: Boolean = !fromMarket,
     ): InstallFromDirResult = withContext(Dispatchers.IO) {
       SchemaManifestManager.packageMutex.withLock {
         val staged = File(context.cacheDir, "schema-install-${java.util.UUID.randomUUID()}")
@@ -278,19 +282,45 @@ object SchemaManager {
             val sha256Map = computeTargetSha256Map(context, packageId)
             FileLogger.i(TAG, "installPackageFromMarketDir: computed sha256 for ${sha256Map.size} files")
 
-            val conflicts = SchemaManifestManager.detectConflicts(context, packageId, targetFiles, sha256Map)
+            // 同一个方案已经由别的包给了不同的标点表：和同名文件一起让用户确认，不静默换（PackageDefaults.conflicts）。
+            val punctuationConflicts = if (packageId == SchemaManifestManager.BUILTIN_PACKAGE_ID) emptyList() else runCatching {
+                PackageDefaults.conflicts(context, getRimeDir(context), packageId, readArchiveDefaults(context, packageId),
+                    targetFiles.filter { '/' !in it && it.endsWith(".schema.yaml") }.map { it.removeSuffix(".schema.yaml") })
+            }.getOrDefault(emptyList())
+            val conflicts = SchemaManifestManager.detectConflicts(
+                context, packageId, targetFiles, sha256Map,
+                overwriteUserConfig = overwriteUserConfig,
+            ) + punctuationConflicts
             if (conflicts.isNotEmpty() && !replaceConflictingFiles) {
+                val hasNonUserConfig = targetFiles.any {
+                    !SchemaManifestManager.isProtectedSystemFile(it) && !SchemaManifestManager.isImportableUserConfig(it)
+                }
                 FileLogger.w(TAG, "installPackageFromMarketDir: conflicts detected: ${conflicts.map { "${it.fileName} (${it.claimedBy})" }}")
-                return@withContext InstallFromDirResult(success = false, conflicts = conflicts)
+                return@withContext InstallFromDirResult(
+                    success = false,
+                    conflicts = conflicts,
+                    canInstallWithoutUserConfig = hasNonUserConfig && conflicts.any {
+                        SchemaManifestManager.isImportableUserConfig(it.fileName)
+                    },
+                )
             }
 
             val before = discoverSchemas(context).map { it.schemaId }.toSet()
             FileLogger.i(TAG, "installPackageFromMarketDir: schemas before install: $before")
 
             var declaredOrder = emptyList<String>()
+            var packagePunctuation: String? = null
+            var packagePunctuationNote: String? = null
             val ok = installFromMarketToRime(context, packageId, staged) { defaults ->
                 topLevelSection(defaults, "schema_list")?.let { section ->
                     declaredOrder = runCatching { readEnabledSchemaList(section) }.getOrNull().orEmpty()
+                }
+                // 包里的 default.yaml 不覆盖 CyIME 的；只抽出它的标点表，包里方案的标点从它读（PackageDefaults）。
+                // CyIME 自己的内置方案集（builtin）就该用 CyIME 的标点，不另存。
+                if (packageId != SchemaManifestManager.BUILTIN_PACKAGE_ID) {
+                    packagePunctuation = runCatching { PackageDefaults.extract(defaults) }.getOrNull()
+                    packagePunctuationNote = runCatching { PackageDefaults.rejectReason(defaults) }.getOrNull()
+                        ?.let(PackageDefaults::rejectNote)
                 }
             }
             if (!ok) {
@@ -327,11 +357,21 @@ object SchemaManager {
                     unreadableFiles.any { File(getRimeDir(context), it).exists() })) {
                 return@withContext InstallFromDirResult(false, failureReason = parseFailures.joinToString("\n"))
             }
-            val installTargets = targetFiles - unreadableFiles.toSet()
+            val punctuationFile = packagePunctuation?.let { text ->
+                PackageDefaults.fileName(packageId).also { File(staged, it).writeText(text) }
+            }
+            val installTargets = targetFiles - unreadableFiles.toSet() + listOfNotNull(punctuationFile)
             val installedFiles = SchemaManifestManager.installStagedFiles(
                 context, packageId, displayName, version, fromMarket, staged, installTargets,
-                overwriteUserConfig = !fromMarket,
+                overwriteUserConfig = overwriteUserConfig,
             )
+            if (installedFiles.any { it == "xime.custom.yaml" || it.startsWith("themes/") }) {
+                // 导入包更新了前端键盘/皮肤配置或背景图：立刻刷新内存配置，不必等重启输入法才生效（#1122）。
+                runCatching {
+                    KeysConfigHelper.loadConfig(context)
+                    com.kingzcheung.xime.ui.theme.KeyboardThemes.reload(context)
+                }.onFailure { FileLogger.w(TAG, "installPackageFromMarketDir: frontend config reload skipped: ${it.message}") }
+            }
             val keptExisting = installTargets.distinct().filter { name ->
                 name !in installedFiles && !SchemaManifestManager.isProtectedSystemFile(name) &&
                     File(staged, name).isFile && File(getRimeDir(context), name).exists()
@@ -354,7 +394,7 @@ object SchemaManager {
                 unresolved = (completion.unresolved + completion.failedToDownload + completion.stillMissingFiles).distinct()
                 dependencyIds = completion.downloaded
             } else if (!fromMarket) {
-                unresolved = targetSchemaIds.flatMap { RimeDependencyResolver.missingImportFiles(getRimeDir(context), it) }.distinct()
+                unresolved = targetSchemaIds.flatMap { RimeDependencyResolver.missingImportFiles(getRimeDir(context), getBuildDir(context), it) }.distinct()
             }
 
             SchemaManifestManager.appendDependencies(context, packageId, dependencyIds)
@@ -375,9 +415,13 @@ object SchemaManager {
                 LanguagePreferences.enableForSchema(context, firstSchema)
             }
 
+            // 包的标点补丁跟着新装的方案写好（没变不写），接下来的部署就带上。
+            runCatching { PackageDefaults.sync(context) }
+                .onFailure { FileLogger.e(TAG, "installPackageFromMarketDir: package punctuation failed", it) }
             FileLogger.i(TAG, "installPackageFromMarketDir: success for $packageId, firstSchema=$firstSchema")
             InstallFromDirResult(success = true, newSchemaIds = newIds, unresolvedDeps = unresolved,
-                parseFailures = parseFailures, resourcesOnly = definitions.isEmpty(), keptExistingFiles = keptExisting)
+                parseFailures = parseFailures, resourcesOnly = definitions.isEmpty(), keptExistingFiles = keptExisting,
+                notes = listOfNotNull(packagePunctuationNote))
         } catch (e: Exception) {
             FileLogger.e(TAG, "installPackageFromMarketDir: UNCAUGHT exception for $packageId", e)
             return@withContext InstallFromDirResult(success = false, failureReason = "安装异常: ${e.message}")
@@ -385,6 +429,50 @@ object SchemaManager {
             staged.deleteRecursively()
         }
       }
+    }
+
+    /**
+     * 存着的方案包（market/<包>/ 下的压缩包）里那份 default.yaml 的内容；没有、太大（超过 256 KB，同导入时）、读不出时 null。
+     * 不解压整个包，只读这一个条目：导入前查标点表冲突、方案管理页查老包能不能用上自带标点（[PackageDefaults]）。
+     */
+    internal fun readArchiveDefaults(context: Context, packageId: String): String? {
+        val files = getMarketDir(context, packageId).listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: return null
+        for (archive in files) {
+            val text = runCatching { readDefaultsEntry(archive) }.getOrNull()
+            if (text != null) return text
+        }
+        return null
+    }
+
+    private fun readDefaultsEntry(archive: File): String? {
+        val limit = 1L..262144L
+        return when {
+            archive.name.endsWith(".zip", ignoreCase = true) -> ZipFile(archive).use { zip ->
+                val entries = zip.entries().asSequence().filter { !it.isDirectory && !isAppleDouble(it.name) }.toList()
+                val baseDir = findSchemaBaseDir(entries.map { it.name })
+                val entry = entries.firstOrNull { archiveTarget(it.name, baseDir) == "default.yaml" && it.size in limit }
+                    ?: return null
+                zip.getInputStream(entry).bufferedReader().use { it.readText() }
+            }
+            archive.name.endsWith(".tar.gz", ignoreCase = true) || archive.name.endsWith(".tgz", ignoreCase = true) -> {
+                val all = mutableListOf<String>()
+                TarArchiveInputStream(GzipCompressorInputStream(archive.inputStream().buffered())).use { tar ->
+                    var e = tar.nextEntry
+                    while (e != null) { if (!e.isDirectory && !isAppleDouble(e.name)) all += e.name; e = tar.nextEntry }
+                }
+                val baseDir = findSchemaBaseDir(all)
+                TarArchiveInputStream(GzipCompressorInputStream(archive.inputStream().buffered())).use { tar ->
+                    var e = tar.nextEntry
+                    while (e != null) {
+                        if (!e.isDirectory && archiveTarget(e.name, baseDir) == "default.yaml" && e.size in limit)
+                            return tar.bufferedReader().readText()
+                        e = tar.nextEntry
+                    }
+                }
+                null
+            }
+            else -> null
+        }
     }
 
     /** 解析单个归档（或普通文件）将被释放到 rime/ 的目标文件名列表。 */
@@ -474,8 +562,9 @@ object SchemaManager {
         return allOk
     }
 
+    /** 正在用的编译结果，只读；要删要改用 [com.kingzcheung.xime.rime.RimePaths.candidateBuild]。 */
     internal fun getBuildDir(context: Context): File =
-        File(getRimeDir(context), "build")
+        com.kingzcheung.xime.rime.RimePaths.activeBuild(context)
 
     private fun getCustomYamlFile(context: Context): File =
         File(getRimeDir(context), CUSTOM_YAML)
@@ -616,6 +705,8 @@ object SchemaManager {
         return base == "default.yaml" ||
                base == "xime.yaml" ||
                base == "custom_phrase.txt" ||
+               // 包标点表的另存文件只由 CyIME 在导入时生成（PackageDefaults），包自己带的不收。
+               PackageDefaults.isPackageDefaultsFile(base) ||
                name.startsWith(".registry")
     }
 
@@ -811,7 +902,8 @@ object SchemaManager {
      */
     fun recognizerLeadChars(context: Context, schemaId: String): Set<Char> {
         recognizerLeads?.takeIf { it.first == schemaId }?.let { return it.second }
-        val dir = getRimeDir(context)
+        // 按键交给谁要和引擎正在用的那份方案一致，不看改了还没生效的。
+        val dir = com.kingzcheung.xime.rime.RimePaths.active(context)
         fun read(file: File) = runCatching { file.takeIf { it.isFile }?.readText() }.getOrNull().orEmpty()
         val leads = runCatching {
             parseRecognizerLeads(read(File(dir, "$schemaId.schema.yaml")), read(File(dir, "$schemaId.custom.yaml")),
@@ -895,12 +987,27 @@ object SchemaManager {
 
     /**
      * 读取方案顶层 `switches:` 中可展示的开关项（name 或 options 存在且有 states）。
-     * `switches` 位于 schema 块之外，需单独解析。解析失败或不存在时返回空列表。
+     * 优先读取部署产物 `build/<schema>.schema.yaml`（已合并 `<schema>.custom.yaml` 补丁），
+     * 尚未编译时回退源码 `<schema>.schema.yaml`。解析失败或不存在时返回空列表。
      */
-    fun getSchemaSwitches(context: Context, schemaId: String): List<SchemaSwitch> {
-        val file = File(getRimeDir(context), "$schemaId.schema.yaml")
-        if (!file.exists()) return emptyList()
-        return parseSchemaSwitches(file)
+    fun getSchemaSwitches(context: Context, schemaId: String): List<SchemaSwitch> =
+        resolveSchemaSwitches(
+            buildFile = File(getBuildDir(context), "$schemaId.schema.yaml"),
+            sourceFile = File(getRimeDir(context), "$schemaId.schema.yaml"),
+        )
+
+    /** 优先从部署产物读取（含 .custom.yaml 补丁），产物不存在或未完整生成时回退源文件。 */
+    internal fun resolveSchemaSwitches(buildFile: File, sourceFile: File): List<SchemaSwitch> {
+        if (buildFile.isFile) {
+            val text = runCatching { buildFile.readText().trimStart('\uFEFF') }.getOrNull()
+            if (text != null) {
+                val block = extractSwitchesBlock(text)
+                if (block != null) return parseSchemaSwitchesBlock(block, buildFile.name)
+                if (topLevelSection(text, "schema") != null) return emptyList()
+            }
+        }
+        if (!sourceFile.isFile) return emptyList()
+        return parseSchemaSwitches(sourceFile)
     }
 
     /** 纯解析：从 .schema.yaml 读取 switches。 */
@@ -908,14 +1015,21 @@ object SchemaManager {
         return try {
             val text = file.readText().trimStart('\uFEFF')
             val block = extractSwitchesBlock(text) ?: return emptyList()
-            val listNode = yaml.parseToYamlNode(block) as? YamlList ?: return emptyList()
-            listNode.items.mapNotNull { item ->
-                parseSwitchEntry(item as? YamlMap ?: return@mapNotNull null)
-            }
+            parseSchemaSwitchesBlock(block, file.name)
         } catch (e: Exception) {
             try { Log.w(TAG, "Failed to parse switches for ${file.name}: ${e.message}", e) } catch (_: Exception) {}
             emptyList()
         }
+    }
+
+    private fun parseSchemaSwitchesBlock(block: String, fileName: String): List<SchemaSwitch> = try {
+        val listNode = yaml.parseToYamlNode(block) as? YamlList ?: return emptyList()
+        listNode.items.mapNotNull { item ->
+            parseSwitchEntry(item as? YamlMap ?: return@mapNotNull null)
+        }
+    } catch (e: Exception) {
+        try { Log.w(TAG, "Failed to parse switches for $fileName: ${e.message}", e) } catch (_: Exception) {}
+        emptyList()
     }
 
     private fun parseSwitchEntry(entry: YamlMap): SchemaSwitch? {
@@ -1130,6 +1244,9 @@ object SchemaManager {
         val result = SchemaManifestManager.uninstallWithManifest(context, packageId)
         if (!result.success) return result
         SettingsPreferences.removeInstalledMarketId(context, packageId)
+        // 包的标点表随包删了：去掉指向它的补丁；同一方案还在别的包里的，改指那个包的。
+        runCatching { PackageDefaults.sync(context) }
+            .onFailure { FileLogger.e(TAG, "uninstallPackage: package punctuation failed", it) }
         val available = discoverSchemas(context).map { it.schemaId }.toSet()
         val previous = getEnabledSchemas(context)
         val remaining = previous.filter { it in available }
@@ -1229,6 +1346,7 @@ object SchemaManager {
                     target.outputStream().use { output -> input.copyTo(output) }
                 }
                 FileLogger.i(TAG, "Imported $name -> rime/themes/")
+                runCatching { com.kingzcheung.xime.ui.theme.KeyboardThemes.reload(context) }
                 ImportResult(true)
             } catch (e: Exception) {
                 FileLogger.e(TAG, "Failed to import image $name", e)
@@ -1269,6 +1387,12 @@ object SchemaManager {
                         enabled.add(schemaId)
                         setEnabledSchemas(context, enabled)
                     }
+                }
+                if (name == "xime.custom.yaml") {
+                    runCatching {
+                        KeysConfigHelper.loadConfig(context)
+                        com.kingzcheung.xime.ui.theme.KeyboardThemes.reload(context)
+                    }.onFailure { FileLogger.w(TAG, "saveImportedFile: frontend config reload skipped: ${it.message}") }
                 }
                 FileLogger.i(TAG, "Imported $name -> rime/ (direct)")
                 ImportResult(true, installedDirect = true)

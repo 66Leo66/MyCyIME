@@ -6,6 +6,11 @@ enum class ModelCategory {
     HANDWRITING,
     /** 声纹模型：字幕模式分说话人用，不是语音识别模型。 */
     SPEAKER,
+    /**
+     * 某种语言打字要下载的数据：补全词表、词库、转换引擎、手写模板。模型页「语言」一栏只放这些，
+     * 每一项归哪种语言登记在 [com.kingzcheung.xime.settings.LanguagePacks]（LanguagePackPlacementTest 把关）。
+     */
+    LANGUAGE,
     OTHER
 }
 

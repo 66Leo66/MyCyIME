@@ -1,11 +1,17 @@
 package com.kingzcheung.xime.ui.menubar
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -13,13 +19,26 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kingzcheung.xime.settings.*
+import com.kingzcheung.xime.ui.common.wheelScroll
 import com.kingzcheung.xime.ui.keyboard.keyboardPanelBackground
 import com.kingzcheung.xime.ui.keyboard.keyboardPhysicalMetrics
 import com.kingzcheung.xime.ui.keyboard.CALIBRATED_QWERTY_PITCH_MM
+import com.kingzcheung.xime.ui.settings.ChoiceRowSpacing
 import com.kingzcheung.xime.ui.settings.LayoutPreviewChoices
 import com.kingzcheung.xime.ui.settings.ProfileChoiceRow
+import com.kingzcheung.xime.ui.settings.chosenFill
+import com.kingzcheung.xime.ui.settings.idleBorderAlpha
+import com.kingzcheung.xime.ui.theme.liquidGlassEdge
+import com.kingzcheung.xime.viewmodel.SchemaSwitchUiState
 
 /** Language stays unchanged; layout/encoding selectors expose installed combinations. */
 @Composable
@@ -37,6 +56,10 @@ fun SchemaListView(
     listInstalled: Boolean = false,
     /** 点了关着的方案：面板先收起，启用和部署在后台做完再换上。 */
     onClose: () -> Unit = {},
+    /** 当前方案在 Rime `switches` 里定义的开关（含全角/半角及第三方自定义开关，对应 F4 方案选单）。 */
+    schemaSwitches: List<SchemaSwitchUiState> = emptyList(),
+    /** 点击某个方案开关时立即切换状态，不收起面板，方便连续调整多个开关。 */
+    onToggleSchemaSwitch: ((SchemaSwitchUiState) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val all = InputModes.available((schemas + availableSchemas).distinctBy { it.schemaId })
@@ -78,18 +101,26 @@ fun SchemaListView(
         com.kingzcheung.xime.ui.keyboard.resolvedQwertyStagger(it.qwertyStagger, it.qwertyStaggerCustom,
             ((maxWidth.value - 16f) / 10f).coerceAtLeast(0f), targetCellDp)
     }
+    val visibleSwitches = remember(schemaSwitches, onToggleSchemaSwitch) {
+        if (onToggleSchemaSwitch == null) emptyList()
+        else schemaSwitches.filter { it.states.isNotEmpty() && (it.name.isNotEmpty() || it.options.isNotEmpty()) }
+    }
     val typography = MaterialTheme.typography
     // Both rows share the actual content height; no independent preview/text caps
     // that leave the scheme row tiny and most of a tall panel unused.
-    val (layoutHeight, schemeHeight) = with(density) {
+    val (layoutHeight, schemeHeight, switchHeight) = with(density) {
         val schemeHeight = maxOf(48.dp,
             typography.labelSmall.lineHeight.toDp() + typography.bodyMedium.lineHeight.toDp() + 6.dp)
         val layoutLabelHeight = typography.labelLarge.lineHeight.toDp() + 4.dp
         val minimum = maxOf(schemeHeight, layoutLabelHeight + 24.dp)
-        val available = if (constraints.hasBoundedHeight) maxHeight - 17.dp else minimum * 2.5f
+        val switchRowHeight = if (visibleSwitches.isNotEmpty()) {
+            maxOf(42.dp, typography.labelSmall.lineHeight.toDp() + typography.bodyMedium.lineHeight.toDp() + 6.dp)
+        } else 0.dp
+        val switchReserve = if (visibleSwitches.isNotEmpty()) switchRowHeight + 5.dp else 0.dp
+        val available = if (constraints.hasBoundedHeight) maxHeight - 17.dp - switchReserve else minimum * 2.5f
         // Keep 60:40 except when a short panel needs the scheme's minimum touch/text height.
         val bottom = (available * .4f).coerceAtLeast(schemeHeight)
-        (available - bottom).coerceAtLeast(minimum) to bottom
+        Triple((available - bottom).coerceAtLeast(minimum), bottom, switchRowHeight)
     }
     Column(Modifier.fillMaxWidth()
         .verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 6.dp)) {
@@ -140,7 +171,105 @@ fun SchemaListView(
                 if (id in switchable) onSelectSchema(id)
                 else schemes.firstOrNull { it.schemaId == id }?.let(enableOff)
             }
+            if (visibleSwitches.isNotEmpty() && onToggleSchemaSwitch != null) {
+                HorizontalDivider(Modifier.padding(vertical = 2.dp), color = keyTextColor.copy(alpha = .15f))
+                SchemaSwitchRow(
+                    switches = visibleSwitches,
+                    containerColor = keyBgColor,
+                    contentColor = keyTextColor,
+                    accentColor = accentColor,
+                    rowHeight = switchHeight,
+                    onToggle = onToggleSchemaSwitch,
+                )
+            }
         }
     }
+    }
+}
+
+internal fun schemaSwitchKey(sw: SchemaSwitchUiState): String =
+    sw.name.ifEmpty { sw.options.joinToString(",") }.ifEmpty { sw.states.joinToString("/") }
+
+@Composable
+private fun SchemaSwitchRow(
+    switches: List<SchemaSwitchUiState>,
+    containerColor: Color,
+    contentColor: Color,
+    accentColor: Color,
+    rowHeight: Dp,
+    onToggle: (SchemaSwitchUiState) -> Unit,
+) {
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    Row(
+        Modifier.fillMaxWidth().testTag("profile-switch-list"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        com.kingzcheung.xime.ui.i18n.Text(
+            "开\n关",
+            Modifier.align(Alignment.CenterVertically),
+            color = contentColor.copy(alpha = .75f),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 2,
+        )
+        LazyRow(
+            Modifier.weight(1f).wheelScroll(list).testTag("profile-switch-list:list"),
+            state = list,
+            horizontalArrangement = Arrangement.spacedBy(ChoiceRowSpacing),
+        ) {
+            items(switches, key = ::schemaSwitchKey) { sw ->
+                val active = sw.currentIndex > 0
+                val currentLabel = sw.states.getOrElse(sw.currentIndex) { sw.states.first() }
+                val nextLabel = if (sw.states.size > 1) {
+                    sw.states[(sw.currentIndex + 1) % sw.states.size]
+                } else ""
+                val liquid = !active && com.kingzcheung.xime.ui.theme.LiquidGlass.surfacesOn()
+                val tag = "panel-switch:${schemaSwitchKey(sw)}"
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    border = if (liquid) null else BorderStroke(
+                        if (active) 1.5.dp else 1.dp,
+                        if (active) accentColor else contentColor.copy(alpha = idleBorderAlpha(containerColor)),
+                    ),
+                    color = if (active) chosenFill(containerColor, accentColor) else containerColor,
+                ) {
+                    Box(
+                        Modifier
+                            .then(if (liquid) Modifier.liquidGlassEdge(14.dp) else Modifier)
+                            .widthIn(min = 68.dp)
+                            .height(rowHeight)
+                            .testTag(tag)
+                            .clickable(role = Role.Button, onClick = { onToggle(sw) })
+                            .semantics {
+                                stateDescription = currentLabel
+                                contentDescription = if (nextLabel.isNotEmpty()) "$currentLabel，点击切换为$nextLabel" else currentLabel
+                            }
+                            .padding(horizontal = 12.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = currentLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = contentColor,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (nextLabel.isNotEmpty()) {
+                                Text(
+                                    text = "→ $nextLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contentColor.copy(alpha = .68f),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

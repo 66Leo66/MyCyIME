@@ -14,6 +14,8 @@ object SpeechModelCatalog {
     const val TWO_PASS = "paraformer-sensevoice"
     /** 整句定稿的可选模型：X-ASR 中英 Zipformer（离线、自带标点）；何时代替 SenseVoice 见 [SpeechModelSelection.xasrFinalizes]。 */
     const val XASR = "xasr-zh-en-punct-int8"
+    /** 长录音与音视频导入深度精修大模型：Qwen3-ASR 0.6B INT8（上游官方归档，国内走 CyIME 魔搭副本）。 */
+    const val QWEN3_ASR_06B = "qwen3-asr-0.6b-int8"
     /** CyIME 自己 Release 里的原样转存（哈希与原站一致）：HuggingFace 和它的国内镜像都下不来时用。 */
     private const val RELEASE = "https://github.com/Cyletix/CyIME/releases/download/models/"
     private const val reazonBase = "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/291488c8151be24d7da4bf7af26e533fad96e407"
@@ -69,5 +71,20 @@ object SpeechModelCatalog {
                 ModelFile("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt", "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", 315894L,
                     mirrors = listOf(RELEASE + "sensevoice-multilingual-int8-2365baeacb50-tokens.txt", DownloadMirrors.CYIME_MODELSCOPE + "sensevoice-multilingual-int8-2365baeacb50-tokens.txt"))
             )))),
+        // 长录音与音视频导入第三阶段深度精修：原地址是上游 k2-fsa/sherpa-onnx 官方归档，魔搭放逐字节副本作国内线路。
+        ModelInfo(QWEN3_ASR_06B, "Qwen3-ASR 0.6B · 录音和字幕精修", "把录音转文字和字幕再听一遍、改掉错字，中英文和专有名词更准。比较慢，平时语音输入不用它。", ModelCategory.ASR,
+            versions = listOf(ModelVersion(version = "2026-03-25", size = "838.0 MB",
+                archiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+                sha256 = "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96",
+                // 魔搭上是上游归档的逐字节副本（12-13 上传，sha256 同上）：国内 GitHub 常下不动。
+                archiveMirrors = listOf(DownloadMirrors.CYIME_MODELSCOPE + "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2"),
+                files = listOf(
+                    ModelFile("conv_frontend.onnx", "", "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e", 44148281L),
+                    ModelFile("encoder.int8.onnx", "", "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9", 182491662L),
+                    ModelFile("decoder.int8.onnx", "", "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771", 755914231L),
+                    ModelFile("tokenizer/vocab.json", "", "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", 2776833L),
+                    ModelFile("tokenizer/merges.txt", "", "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5", 1671853L),
+                    ModelFile("tokenizer/tokenizer_config.json", "", "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c", 12487L),
+                )))),
     )
 }

@@ -273,7 +273,7 @@ class BackupManagerTest {
             "rime/build/rime_ice.prism.bin", "rime/installation.yaml",
             "rime/rime_ice.userdb/CURRENT", "rime/rime_ice.userdb/LOCK", "rime/rime_ice.userdb/LOG",
             "rime/t9_digit.userdb/000001.log", "rime/rime_ice.userdb.txt",
-            "rime/custom_phrase.txt", "rime/cyime_pins.txt", "rime/user_rime_ice.dict.yaml", "rime/user_cyime_cells_0123456789abcdef.dict.yaml",
+            "rime/custom_phrase.txt", "rime/cyime_pins.txt", "rime/cyime_sentence_block.txt", "rime/user_rime_ice.dict.yaml", "rime/user_cyime_cells_0123456789abcdef.dict.yaml",
             "rime/azookey/memory/memory.louds", "rime/azookey/dictionary/mm.binary",
             "custom-keyboard-layouts.json", "user_ngram_cache.json", "learning-profiles/abc.json",
             "plugins.xml", "models/x.bin", "logs/a.log",
@@ -299,7 +299,7 @@ class BackupManagerTest {
                 "${BackupManager.META_PREFIX}files/learning-profiles/abc.json",
                 "${BackupManager.META_PREFIX}files/user_ngram_cache.json",
                 "azookey/memory/memory.louds",
-                "custom_phrase.txt", "cyime_pins.txt", "rime_ice.userdb.txt", "rime_ice.userdb/CURRENT",
+                "custom_phrase.txt", "cyime_pins.txt", "cyime_sentence_block.txt", "rime_ice.userdb.txt", "rime_ice.userdb/CURRENT",
                 "t9_digit.userdb/000001.log", "user_rime_ice.dict.yaml"
             )).sorted(),
             personal
@@ -371,6 +371,23 @@ class BackupManagerTest {
     }
 
     @Test
+    fun `bottom calibration stays on the device it was measured on`() {
+        val stripped = org.json.JSONObject(BackupManager.stripDeviceState("""{
+            "keyboard_bottom_padding_dp":{"t":"i","v":4},
+            "keyboard_bottom_padding_dp@landscape":{"t":"i","v":11},
+            "keyboard_bottom_edge_lowering_dp@portrait":{"t":"i","v":3},
+            "keyboard_bottom_lowering_dp":{"t":"i","v":2},
+            "keyboard_bottom_lowering_limit_dp":{"t":"i","v":0},
+            "keyboard_bottom_diagnostic":{"t":"s","v":"x"},
+            "keyboard_bottom_position":{"t":"s","v":"FLUSH"},
+            "edge_to_edge_keyboard":{"t":"b","v":false},
+            "keyboard_bottom_row":{"t":"b","v":true},
+            "keyboard_height_dp_landscape":{"t":"i","v":376}
+        }"""))
+        assertEquals(setOf("keyboard_bottom_row", "keyboard_height_dp_landscape"), stripped.keys().asSequence().toSet())
+    }
+
+    @Test
     fun `local backup always carries imported dictionaries but not built-in ones`() {
         val files = tempDir.newFolder("files")
         val cells = File(files, BackupManager.CELLS_DIR).apply { mkdirs() }
@@ -435,6 +452,24 @@ class BackupManagerTest {
         assertTrue(File(filesDir, "rime").listFiles().isNullOrEmpty())
         // An old backup has none.
         assertEquals(null, BackupManager.clipboardEntry(zipOfText(mapOf(BackupManager.META_PREFIX + "settings.json" to "{}"))))
+    }
+
+    @Test
+    fun `typing stats entry is read back and skipped by the file restore`() {
+        val stats = "v=1\ntotal=1000,0,0\nid=abc\n"
+        val bytes = zipOfText(linkedMapOf(BackupManager.META_PREFIX + "settings.json" to "{}",
+            BackupManager.TYPING_STATS_ENTRY to stats))
+        assertEquals(stats, BackupManager.typingStatsEntry(bytes))
+        // 文件恢复不认它也不报错（旧版恢复新备份同样跳过）；统计由 importBackup 合并进内存里的那份。
+        val filesDir = tempDir.newFolder("files-typing-stats")
+        assertTrue(restore(filesDir, bytes).isSuccess)
+        assertTrue(!File(filesDir, "typing_stats.txt").exists())
+        assertTrue(File(filesDir, "rime").listFiles().isNullOrEmpty())
+        // 旧备份没有这一项。
+        assertEquals(null, BackupManager.typingStatsEntry(zipOfText(mapOf(BackupManager.META_PREFIX + "settings.json" to "{}"))))
+        // 以后的版本用新前缀写的也认。
+        assertEquals(stats, BackupManager.typingStatsEntry(zipOfText(linkedMapOf(
+            NewerBackupNames.META_PREFIX + "settings.json" to "{}", NewerBackupNames.META_PREFIX + "typing_stats.txt" to stats))))
     }
 
     // ---- 以后的版本做的备份（换了前缀和几个名字，见 NewerBackupNames） ----

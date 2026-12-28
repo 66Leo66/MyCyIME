@@ -23,7 +23,7 @@ class SemicolonShiftKeyTest {
      * 12-10 辅助码方案与触发方式解耦：
      * - 选用形码表（小鹤形码/自然码）或开启声调笔画，绝不会自动强制显示「辅」键（chipTriggerEnabled = false）；
      * - 仅当用户显式开启「候选栏显示『辅』键」（chipTriggerEnabled = true）且当前存在可用的辅助码（strokeToneEnabled 或 shapeAuxActive）时才在组词中显示；
-     * - 补码已处于打开态（auxCodeOpen = true）时始终显示以便收起。
+     * - 开了「辅」键时，补码已处于打开态（auxCodeOpen = true）始终显示以便收起；没开时 ; 引导打开补码也不显示（12-13）。
      */
     @Test
     fun auxChipShowsOnlyWhenExplicitChipTriggerIsEnabled() {
@@ -59,10 +59,19 @@ class SemicolonShiftKeyTest {
             layoutSupports = true, isAsciiMode = true, isComposing = true, inputText = "hc",
             auxCodeOpen = false, chipTriggerEnabled = true, strokeToneEnabled = true, shapeAuxActive = true,
         ))
-        // 已打开补码会话时始终显示以便收起。
+        // 12-13 他：全拼 + 小鹤形码，没开「辅」键，按 ; 引导打开了补码 → 也不出「辅」键（只看触发方式，不看开了哪种形码）。
+        assertFalse(auxCodeChipShown(
+            layoutSupports = true, isAsciiMode = false, isComposing = true, inputText = "xiao",
+            auxCodeOpen = true, chipTriggerEnabled = false, strokeToneEnabled = false, shapeAuxActive = true,
+        ))
+        // 开了「辅」键：补码开着时一直显示，方便收起（含刚上屏、拼音已空的那一下）。
         assertTrue(auxCodeChipShown(
             layoutSupports = true, isAsciiMode = false, isComposing = true, inputText = "hc",
-            auxCodeOpen = true, chipTriggerEnabled = false, strokeToneEnabled = false, shapeAuxActive = true,
+            auxCodeOpen = true, chipTriggerEnabled = true, strokeToneEnabled = false, shapeAuxActive = true,
+        ))
+        assertTrue(auxCodeChipShown(
+            layoutSupports = true, isAsciiMode = false, isComposing = false, inputText = "",
+            auxCodeOpen = true, chipTriggerEnabled = true, strokeToneEnabled = true, shapeAuxActive = false,
         ))
     }
 

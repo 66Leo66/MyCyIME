@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -109,12 +110,18 @@ fun Modifier.cyPopupEnter(
 }
 
 /**
- * [key] 变化时（换布局、菜单进剪贴板、进数字页等）新内容快速平滑过渡。新内容立即可点，不做淡出、
+ * [key] 变化时（候选栏与工具栏切换、换布局、菜单进剪贴板、进数字页等）新内容快速平滑过渡。新内容立即可点，不做淡出、
  * 不叠两层内容，因此不会像揭幕遮罩那样在动画期间吞掉连点。首次出现不播放，
  * 除非 [fadeOnFirst]（如符号页这类每次打开都新建的页面，打开本身就是一次换页）。
+ * 高频候选栏切换默认 [slideDp] = 0.dp 只做原位轻淡入、不做纵向跳动；面板切页显式传 [slideDp] 才带微滑入。
  */
 @Composable
-fun Modifier.cySwapFadeIn(key: Any?, instantKey: Any? = null, fadeOnFirst: Boolean = false): Modifier {
+fun Modifier.cySwapFadeIn(
+    key: Any?,
+    instantKey: Any? = null,
+    fadeOnFirst: Boolean = false,
+    slideDp: Dp = 0.dp,
+): Modifier {
     // 新 key 的第一帧就用起始进度：若等 LaunchedEffect 再降透明度，会先整帧闪现一次。
     // [instantKey] 同时变了（如中英切换）就直接换，不淡入：同一块键盘只是换了字。
     val first = remember { booleanArrayOf(true) }
@@ -127,11 +134,13 @@ fun Modifier.cySwapFadeIn(key: Any?, instantKey: Any? = null, fadeOnFirst: Boole
     }
     lastInstant[0] = instantKey
     LaunchedEffect(progress) {
-        if (progress.value < 1f) progress.animateTo(1f, CyMotion.emphasizedEnter(160))
+        if (progress.value < 1f) {
+            progress.animateTo(1f, if (slideDp > 0.dp) CyMotion.emphasizedEnter(160) else CyMotion.enter())
+        }
     }
     return graphicsLayer {
         val p = progress.value
         alpha = CyMotion.SWAP_FROM_ALPHA + (1f - CyMotion.SWAP_FROM_ALPHA) * p
-        translationY = (1f - p) * 8.dp.toPx()
+        translationY = if (slideDp > 0.dp) (1f - p) * slideDp.toPx() else 0f
     }
 }

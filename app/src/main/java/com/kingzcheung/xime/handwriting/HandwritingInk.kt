@@ -29,8 +29,9 @@ fun handwritingInk(preferred: Color, background: Color): Color {
     return lerp(opaque, target, high)
 }
 
-/** S Pen 笔迹蓝（取自用户截图的实际笔迹色）；浅色纸面按对比度自动加深。 */
+/** S Pen 笔迹蓝（浅色纸面）；暗色或壁纸底用提亮天蓝避免发灰看不清。 */
 val SPenInkBlue = Color(0xFF2289E9)
+internal val SPenInkBrightBlue = Color(0xFF58B4FF)
 
 /** Full-screen paper is transparent; its unknown host receives a narrow translucent separation layer. */
 @Composable
@@ -44,5 +45,6 @@ internal fun rememberHandwritingInk(background: Color): Color {
 @Composable
 internal fun rememberSPenInk(background: Color): Color {
     val surface = background.compositeOver(LocalKeyboardPalette.current?.background ?: MaterialTheme.colorScheme.surface)
-    return remember(surface) { handwritingInk(SPenInkBlue, surface) }
+    val preferred = if (background.alpha < 0.95f || surface.luminance() < 0.25f) SPenInkBrightBlue else SPenInkBlue
+    return remember(preferred, surface) { handwritingInk(preferred, surface) }
 }

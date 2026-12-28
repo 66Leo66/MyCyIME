@@ -147,6 +147,7 @@ internal fun Modifier.keyboardStrokeAssistGesture(
     onDrawing: (Boolean) -> Unit = {},
     onInk: (Offset?) -> Unit = {},
 ): Modifier = if (!enabled) this else composed {
+    val preeditCursor by rememberUpdatedState(LocalPreeditCursorSwipe.current)
     val current = rememberUpdatedState(onStroke)
     val drawing = rememberUpdatedState(onDrawing)
     val ink = rememberUpdatedState(onInk)
@@ -174,7 +175,7 @@ internal fun Modifier.keyboardStrokeAssistGesture(
             try {
                 while (true) {
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    if (event.changes.count { it.pressed } > 1 && !claimed) return@awaitEachGesture
+                    if (!claimed && (preeditCursor?.pointer == downId || event.changes.count { it.pressed } > 1)) return@awaitEachGesture
                     val change = event.changes.firstOrNull { it.id == downId } ?: break
                     if (!change.pressed) {
                         if (claimed) {

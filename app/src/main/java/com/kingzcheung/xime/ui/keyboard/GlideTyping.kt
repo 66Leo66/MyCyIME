@@ -145,6 +145,7 @@ internal fun Modifier.glideTyping(
     // 「键盘上用笔写字」开着：笔不滑行（笔划过是写字或照手指按键，见 penKeyboardInk），只有手指滑行。
     val penWrites by rememberUpdatedState(LocalPenWritesOnKeyboard.current)
     if (!enabled || letterGeometry == null) return this
+    val preeditCursor by rememberUpdatedState(LocalPreeditCursorSwipe.current)
     return pointerInput(letterGeometry, trail) { awaitEachGesture {
         var next: PointerInputChange? = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         // 先点一个字母紧接着就划（用户 11-11「先打一个字再划…划了就没了」）：点字母的手指还没抬，划的手指已经按下。
@@ -172,7 +173,8 @@ internal fun Modifier.glideTyping(
                     // 这根手指不是滑行（按在功能键上、按住后才动、被按键自己的手势拿走）或已抬起：
                     // 别的手指还按着时等下一根新按下的手指，都抬起了这次触摸结束。
                     val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null || tracker.abandoned || (!tracker.claimed && change.isConsumed)) {
+                    if (change == null || tracker.abandoned || (!tracker.claimed &&
+                        (change.isConsumed || preeditCursor?.pointer == down.id))) {
                         next = awaitNextDown(event)
                         break
                     }

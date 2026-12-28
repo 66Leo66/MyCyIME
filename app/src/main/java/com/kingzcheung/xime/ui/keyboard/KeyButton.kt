@@ -446,7 +446,10 @@ fun SwipeableKeyButton(
             letters[if (ctrlTapFraction[0] < 0.5f) 0 else 1].toString() else letters
         if (ctrlTargets?.ctrlTap(pick) != true) onClick()
     }
-    val reserveDragForGlide = letterGlideOwnsDrag || t9GlideOwnsDrag
+    val preeditCursor = if (flick == null && !letterSwipeLayout &&
+        letterGroup.equals(com.kingzcheung.xime.settings.LetterSwipeBindings.CURSOR_PRESET_LETTER, ignoreCase = true))
+        LocalPreeditCursorSwipe.current else null
+    val reserveDragForGlide = preeditCursor == null && (letterGlideOwnsDrag || t9GlideOwnsDrag)
     val letterDragClaimKeys = LocalLetterDragClaimKeys.current
     // 九键滑行接管拖动的数字键往下滑打不出下角标：左下角不画（用户 11-11）。26 键字母滑行改成长按弹出上下两个角标
     // （[withGlideCornerMenu]），下角标打得到，照旧画（用户 11-11「关闭数字行滑行打不出 !@#」）。
@@ -668,9 +671,12 @@ fun SwipeableKeyButton(
     }
     val bindings = if (nonCornerSlide) emptyMap()
         else if (inputActions.englishLetters) inputPreferences.englishLetterSwipes else inputPreferences.chineseLetterSwipes
-    val effectiveActions = if (bindings.isEmpty() || letterSwipeLayout ||
-        flick != null || letterGroup?.length != 1 || inputActions.onLetterSwipeAction == null) gestureActions
-        else gestureActions.withLetterSwipes(letterGroup.lowercase(), bindings, inputActions.onLetterSwipeAction)
+    val effectiveActions = when {
+        preeditCursor != null -> gestureActions.withPreeditCursor(preeditCursor)
+        bindings.isEmpty() || letterSwipeLayout || flick != null || letterGroup?.length != 1 ||
+            inputActions.onLetterSwipeAction == null -> gestureActions
+        else -> gestureActions.withLetterSwipes(letterGroup.lowercase(), bindings, inputActions.onLetterSwipeAction)
+    }
     val currentActions by rememberUpdatedState(effectiveActions.let { actions ->
         // 没有动作的方向滑出去以后交给键盘找手指下的键，松手按那个键（有动作的方向照旧出它的东西，见 slideTaps）。
         // 合并键（qw）开着左右选字母时也一样（12-18 平板：仅长按下滑到 as 松手被吞）：左右有字母，sides 为假，
@@ -824,10 +830,10 @@ fun SwipeableKeyButton(
                     ctrlTapFraction[0] = if (size.width > 0) down.position.x / size.width else 0.5f
                 }
             } else Modifier)
-            .pointerInput(reserveDragForGlide, letterGlideOwnsDrag, letterDragClaimKeys) {
+            .pointerInput(reserveDragForGlide, letterGlideOwnsDrag, letterDragClaimKeys, preeditCursor) {
                 // 滑行没接管的拖动抬手仍算点按（用户 11-10：快打一句吞一半的键）。键盘上手写接管得更远，没到也算点按。
                 detectExclusiveKeyGestures(reserveDragForGlide, letterGlide = letterGlideOwnsDrag,
-                    claimSpanKeys = letterDragClaimKeys) { currentActions }
+                    claimSpanKeys = letterDragClaimKeys, preeditCursor = preeditCursor) { currentActions }
             }
             .padding(edgeContentPadding)
             .onGloballyPositioned { coordinates ->

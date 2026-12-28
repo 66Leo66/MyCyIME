@@ -2859,7 +2859,14 @@ fun KeyboardView(
                             is KeyboardLayoutState.T9Pinyin -> inkAware(t9OnKeyPress)
                             is KeyboardLayoutState.Symbol -> symbolOnKeyPress
                         }
+                        // 点开拼音后才接管 G；打开期间的移动和点击定位一起排队，普通组词不接管。
+                        val preeditCursor = if ((preeditEditSession != null || preeditOpening) && sentenceEdit == null &&
+                            state.inputProfile.capabilities.editablePinyin && !state.inputProfile.capabilities.caseSensitiveCode
+                        ) remember(callbacks, state.inputSessionId, state.currentSchemaId) {
+                            PreeditCursorSwipe { step -> callbacks.onPreeditCursorMove?.invoke("preedit_cursor:$step") }
+                        } else null
                         CompositionLocalProvider(
+                            LocalPreeditCursorSwipe provides preeditCursor,
                             LocalSuppressCursorMove provides suppressCursorMove,
                             // 符号页收起时主键盘从「返回」那个位置扩开（键缝动效的切换扩散，用户 11-22）。
                             LocalKeyboardCoveredBySymbols provides symbolPageShown,

@@ -4,6 +4,7 @@ import com.kingzcheung.xime.ui.common.isMouseSecondaryPress
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToDown
@@ -100,6 +101,21 @@ internal data class KeyGestureActions(
     val slideCancel: () -> Unit = {},
 )
 
+/** 仅拼音编辑期间的 G 键。按下时记住这根手指，让外层滑行和笔画辅助不抢它的拖动。 */
+internal class PreeditCursorSwipe(val move: (Int) -> Unit) {
+    var pointer: PointerId? = null
+}
+
+internal val LocalPreeditCursorSwipe = androidx.compose.runtime.compositionLocalOf<PreeditCursorSwipe?> { null }
+
+internal fun KeyGestureActions.withPreeditCursor(swipe: PreeditCursorSwipe) = copy(
+    onLeft = { swipe.move(-1) }, onRight = { swipe.move(1) },
+    // 不能留空：从没动作的那一边滑走会按到相邻键。
+    onUp = {}, onDown = {},
+    leftText = null, rightText = null, upText = null, downText = null,
+    upPreviewText = null, downPreviewText = null, reserveHorizontalSwipe = true,
+)
+
 internal fun KeyGestureActions.withLetterSwipes(
     letter: String, bindings: Map<String, String>, execute: (String) -> Unit,
 ): KeyGestureActions {
@@ -155,6 +171,7 @@ internal suspend fun PointerInputScope.detectExclusiveKeyGestures(
     letterGlide: Boolean = false,
     /** 字母键上的拖动多远才被接管（键宽的倍数）：滑行 [com.kingzcheung.xime.glide.GlideTracker.MIN_SPAN_KEYS]，键盘上手写更远。 */
     claimSpanKeys: Float = com.kingzcheung.xime.glide.GlideTracker.MIN_SPAN_KEYS,
+    preeditCursor: PreeditCursorSwipe? = null,
     currentActions: () -> KeyGestureActions,
 ) = coroutineScope {
     val gestureScope = this
@@ -170,6 +187,7 @@ internal suspend fun PointerInputScope.detectExclusiveKeyGestures(
             glideStartSlop(down) else viewConfiguration.touchSlop
         handover = null
         val actions = currentActions()
+        preeditCursor?.pointer = down.id
         val letter = !actions.freeDirection && actions.text.length == 1 && actions.text[0].lowercaseChar() in 'a'..'z'
         val latencyPress = KeyLatencyProbe.pressAt(down.uptimeMillis)
         val swipeThreshold = actions.verticalThresholdDp.dp.toPx()
@@ -432,6 +450,7 @@ internal suspend fun PointerInputScope.detectExclusiveKeyGestures(
                 }
             }
         } finally {
+            if (preeditCursor?.pointer == down.id) preeditCursor.pointer = null
             KeyPressOrder.end(press)
             longPressJob?.cancel()
             if (slid) actions.slideCancel()

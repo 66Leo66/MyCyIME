@@ -346,8 +346,9 @@ class WeTypeWebSocketTest {
             override suspend fun getCos(url: String, maxBytes: Int): ByteArray = ByteArray(0)
         }
 
+        val httpServerKey = WeTypeProtocol.IdentityKey("00000000000000000000000000000004").publicHex()
         val store = InMemoryStateStore(
-            WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L)
+            WeTypeIdentityState.createNew("CyIME").copy(uin = 1001L, serverKey = httpServerKey)
         )
         val connectedSignal = CompletableDeferred<Unit>()
         val pushSignal = CompletableDeferred<Unit>()
@@ -413,6 +414,7 @@ class WeTypeWebSocketTest {
         try {
             wsServer.disconnectFromServer()
             withTimeout(5_000) { client.pushConnected.first { !it } }
+            assertEquals("WS must not overwrite the HTTP handshake hint", httpServerKey, store.state!!.serverKey)
             val fallbackItem = transport.pullItem() as SyncedClipboardItem.Text
             assertEquals("降级 HTTP 拉取成功", fallbackItem.profile.text)
             assertTrue("HTTP fallback must be used when WS is down", httpHits.get() > 0)

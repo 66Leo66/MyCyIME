@@ -351,8 +351,14 @@ internal class OkHttpWeTypeTransport : WeTypeHttpTransport {
 sealed class WeTypeError(message: String) : IllegalStateException(message) {
     class NotConfigured : WeTypeError("尚未初始化微信输入法身份")
     class NotPaired : WeTypeError("尚未配对其他设备")
-    class Http(val status: Int, val stage: String = "API", val errorCode: Int? = null) : WeTypeError(
-        "微信输入法服务请求失败（$stage，HTTP $status${errorCode?.let { "，Kb-ErrCode=$it" }.orEmpty()}）"
+    class Http(
+        val status: Int,
+        val stage: String = "API",
+        val errorCode: Int? = null,
+        val afterSessionRefresh: Boolean = false,
+    ) : WeTypeError(
+        "微信输入法服务请求失败（$stage，HTTP $status${errorCode?.let { "，Kb-ErrCode=$it" }.orEmpty()}）" +
+            if (afterSessionRefresh) "，已重建会话并重试，未清除本机身份" else ""
     )
     class CosHttp(val status: Int) : WeTypeError("微信输入法云存储请求失败（HTTP $status）")
     class Business(val command: Int, val status: Int) : WeTypeError(businessMessage(command, status))
@@ -475,18 +481,14 @@ class WeTypeClient internal constructor(
                     onClosed = { reason -> disconnected.trySend(reason) },
                 )
                 val connectedAt = try {
-                    val newServerKey = ws.connectAndSubscribe(current)
+                    ws.connectAndSubscribe(current)
                     mutex.withLock {
                         val latest = requireStateLocked()
                         if (!isActive || latest.uin != current.uin || !ws.isConnected) {
                             throw WeTypeError.Invalid("推送连接已失效")
                         }
-                        if (latest.serverKey != newServerKey) {
-                            val updated = latest.copy(serverKey = newServerKey)
-                            store.save(updated)
-                            state = updated
-                        }
-                        // Drop any stale HTTP session key so fallback re-handshakes cleanly if WS drops later.
+                        // The socket has its own session. Never persist its server key as the
+                        // previous HTTP key, even if the socket finishes connecting last.
                         clearHttpSessionLocked()
                         clockOffsetMs = ws.clockOffsetMs
                         activeWs = ws
@@ -1231,7 +1233,7 @@ class WeTypeClient internal constructor(
         }
     }
 
-    private suspend fun initializeLocked(): WeTypeIdentityState {
+    private suspend fun initializeLocked(useCachedServerKey: Boolean = true): WeTypeIdentityState {
         clearHttpSessionLocked()
         val current = state ?: store.load() ?: throw WeTypeError.NotConfigured()
         state = current
@@ -1246,7 +1248,7 @@ class WeTypeClient internal constructor(
 
         val ecdhReq = WeTypeWire.EcdhRequest(
             publicKey = identity.publicHex(),
-            previousServerKey = current.serverKey,
+            previousServerKey = if (useCachedServerKey) current.serverKey else "",
             needUin = current.uin == 0L,
             deviceCode = current.deviceCode,
             uin = if (current.uin != 0L) current.uin else null,
@@ -1329,13 +1331,15 @@ class WeTypeClient internal constructor(
         try {
             return httpApiLocked(command, payload)
         } catch (e: Exception) {
-            if (!retryOnAuthError || !shouldReinitSession(e)) throw e
-            initializeLocked()
-            return httpApiLocked(command, payload)
+            if (!retryOnAuthError || !shouldReinitSession(command, e)) throw e
+            // A 400 is not proof of lost pairing. For the read-only group query, try
+            // once without the previous key hint (older builds may have stored a WS key).
+            initializeLocked(useCachedServerKey = !(e is WeTypeError.Http && e.status == 400))
+            return httpApiLocked(command, payload, afterSessionRefresh = true)
         }
     }
 
-    private suspend fun httpApiLocked(command: Int, payload: ByteArray): ByteArray {
+    private suspend fun httpApiLocked(command: Int, payload: ByteArray, afterSessionRefresh: Boolean = false): ByteArray {
         val key = sessionKey ?: throw WeTypeError.Invalid("会话尚未初始化")
         val s = requireStateLocked()
         val envelope = WeTypeProtocol.envelope(
@@ -1350,7 +1354,10 @@ class WeTypeClient internal constructor(
             requestLocked(WeTypeProtocol.Endpoint.Api(command), envelope, key, task, "")
         } catch (e: Exception) {
             // Invalidate even on the last attempt or a command we must not replay.
-            if (shouldReinitSession(e)) clearHttpSessionLocked()
+            if (shouldReinitSession(command, e)) clearHttpSessionLocked()
+            if (afterSessionRefresh && e is WeTypeError.Http) {
+                throw WeTypeError.Http(e.status, e.stage, e.errorCode, afterSessionRefresh = true)
+            }
             throw e
         }
         return WeTypeProtocol.businessBody(plain)
@@ -1397,8 +1404,9 @@ class WeTypeClient internal constructor(
         return WeTypeProtocol.decodePacket(reply.body, key, reply.compression, WeTypeProtocol.MAX_CONTROL_BYTES)
     }
 
-    private fun shouldReinitSession(error: Exception): Boolean = when (error) {
-        is WeTypeError.Http -> error.status == 401 || error.status == 403
+    private fun shouldReinitSession(command: Int, error: Exception): Boolean = when (error) {
+        is WeTypeError.Http -> error.status == 401 || error.status == 403 ||
+            (command == WeTypeProtocol.CMD_GROUP && error.status == 400)
         is javax.crypto.BadPaddingException,
         is javax.crypto.IllegalBlockSizeException -> true
         else -> false

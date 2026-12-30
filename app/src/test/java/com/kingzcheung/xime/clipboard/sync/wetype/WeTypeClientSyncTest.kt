@@ -28,6 +28,9 @@ class WeTypeClientSyncTest {
         var joinPollsBeforeComplete = 1
         var issuePollsBeforeJoiner = 1
         val apiFailures = ArrayDeque<Int>()
+        val apiCalls = mutableListOf<Int>()
+        var requireFreshSession = false
+        var loseSendReceipt = false
         var keyExpiry: Long? = nowMs / 1000L + 3600L
         var registrations = 0
         var cosDownloadFailure: Int? = null
@@ -94,6 +97,7 @@ class WeTypeClientSyncTest {
                     var clientPub = ""
                     ProtoReader(plain).forEachField { f, w ->
                         if (f == 1 && w == 2) clientPub = readString()
+                        if (f == 2 && w == 2 && readString().isEmpty()) requireFreshSession = false
                     }
                     sessionKey = serverIdentity.agree(clientPub)
                     val resp = ProtoWriter().apply {
@@ -115,6 +119,10 @@ class WeTypeClientSyncTest {
                     WeTypeHttpReply(200, "1", key.seal(resp))
                 }
                 url.endsWith("/api_v2") -> {
+                    val command = headers.getValue("Kb-SubCmdId").toInt()
+                    apiCalls += command
+                    // Simulate a server rejecting a cached session without a Kb-ErrCode header.
+                    if (requireFreshSession) return WeTypeHttpReply(400, null, ByteArray(0))
                     apiFailures.removeFirstOrNull()?.let { return WeTypeHttpReply(it, "1", ByteArray(0), errorCode = -42) }
                     val key = requireNotNull(sessionKey)
                     val envelope = key.open(body)
@@ -129,6 +137,9 @@ class WeTypeClientSyncTest {
                         }
                     }
                     val bizBody = handleCommand(cmd, uin, inner)
+                    if (cmd == WeTypeProtocol.CMD_SEND_CLIPBOARD && loseSendReceipt) {
+                        return WeTypeHttpReply(400, null, ByteArray(0))
+                    }
                     val baseResp = ProtoWriter().apply {
                         writeInt32Field(2, 0)
                         writeBytesField(6, bizBody)
@@ -349,6 +360,87 @@ class WeTypeClientSyncTest {
         val group = client.fetchGroup()
         assertNotNull(group)
         assertEquals("client must re-handshake once on 401", 2, server.ecdhCount)
+    }
+
+    @Test
+    fun group400RenewsWithoutCachedHintAndPreservesIdentityAndReceipts() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true; keyExpiry = null }
+        val store = InMemoryStateStore()
+        val client = WeTypeClient(store = store, transport = server, nowMs = { server.nowMs })
+        client.ensureIdentity("CyIME Test")
+        server.setRemoteText("pending")
+        val pending = client.pollClipboardText()!!
+        val identity = store.state!!
+        server.nowMs += 3_600_000
+        server.requireFreshSession = true
+        assertNull(WeTypeTransport(client).testConnection())
+        assertEquals(2, server.ecdhCount)
+        assertEquals(1, server.registrations)
+        assertEquals(identity.uin, store.state!!.uin)
+        assertEquals(identity.deviceCode, store.state!!.deviceCode)
+        assertEquals(pending.hash, client.pollClipboardText()!!.hash)
+        client.acknowledge(pending.hash)
+
+        server.setRemoteText("after idle")
+        server.requireFreshSession = true
+        assertEquals("after idle", client.pollClipboardText()!!.text)
+        assertEquals(3, server.ecdhCount)
+        assertEquals(identity.consumed + (server.groupId to identity.pending!!.version), store.state!!.consumed)
+        assertEquals(1, server.registrations)
+    }
+
+    @Test
+    fun persistentGroup400StopsAfterOneRetryAndDoesNotUnpair() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true }
+        val observed = mutableListOf<WeTypeGroup?>()
+        val client = WeTypeClient(store = InMemoryStateStore(), transport = server,
+            nowMs = { server.nowMs }, onGroupObserved = { observed += it })
+        client.ensureIdentity("CyIME Test")
+        val group = client.fetchGroup()
+        server.apiFailures.addAll(listOf(400, 400))
+        val failure = runCatching { client.fetchGroup(refreshSession = true) }.exceptionOrNull() as WeTypeError.Http
+        assertEquals(400, failure.status)
+        assertEquals("API 34", failure.stage)
+        assertEquals(-42, failure.errorCode)
+        assertTrue(failure.message.orEmpty().contains("已重建会话"))
+        assertEquals(3, server.apiCalls.size)
+        assertEquals(3, server.ecdhCount)
+        assertEquals(listOf(group), observed)
+        assertEquals(group, client.fetchGroup())
+        assertEquals(4, server.ecdhCount)
+        assertEquals(1, server.registrations)
+    }
+
+    @Test
+    fun groupRecoveryDoesNotRetryOtherBadRequestsOrOverrideRateLimiting() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true }
+        val client = WeTypeClient(store = InMemoryStateStore(), transport = server, nowMs = { server.nowMs })
+        client.ensureIdentity("CyIME Test")
+        server.apiFailures.addLast(400)
+        val failure = runCatching { client.pollIssuedCode(WeTypeIssueSession("123456")) }.exceptionOrNull()
+        assertTrue(failure is WeTypeError.Http && failure.status == 400 && !failure.afterSessionRefresh)
+        assertEquals(listOf(WeTypeProtocol.CMD_POLL_CODE), server.apiCalls)
+        server.apiFailures.addAll(listOf(400, 429))
+        val limited = runCatching { client.fetchGroup() }.exceptionOrNull() as WeTypeError.Http
+        assertEquals(429, limited.status)
+        assertEquals(2, server.ecdhCount)
+        assertEquals(3, server.apiCalls.size)
+        assertEquals(1, server.registrations)
+    }
+
+    @Test
+    fun group400DuringSendRetriesTheCheckButNeverThePublication() = runBlocking {
+        val server = FakeWeTypeServer().apply { paired = true; loseSendReceipt = true }
+        val client = WeTypeClient(store = InMemoryStateStore(), transport = server, nowMs = { server.nowMs })
+        client.ensureIdentity("CyIME Test")
+        client.initialize()
+        server.requireFreshSession = true
+        val error = runCatching { client.sendText("only once") }.exceptionOrNull()
+        assertTrue(error is WeTypeError.OutcomeUnknown && error.http?.status == 400)
+        assertEquals(2, server.ecdhCount)
+        assertEquals(1, server.apiCalls.count { it == WeTypeProtocol.CMD_SEND_CLIPBOARD })
+        assertEquals(1, server.receivedMessages.size)
+        assertEquals(1, server.registrations)
     }
 
     @Test

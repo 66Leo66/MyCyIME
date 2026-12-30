@@ -214,7 +214,8 @@ class ClipboardSyncBridge(
         }
         if (status == 429) rateLimitedUntil = nowMs() + MEDIA_RATE_LIMIT_RETRY_MS
         return when (cause) {
-            is WeTypeError.Http -> "${cause.stage}/HTTP-${cause.status}" + cause.errorCode?.let { "/Kb-ErrCode=$it" }.orEmpty()
+            is WeTypeError.Http -> "${cause.stage}/HTTP-${cause.status}" + cause.errorCode?.let { "/Kb-ErrCode=$it" }.orEmpty() +
+                if (cause.afterSessionRefresh) "/after-refresh" else ""
             is WeTypeError.CosHttp -> "COS/HTTP-${cause.status}"
             is WeTypeError.Business -> "API ${cause.command}/status-${cause.status}"
             is WindowsSecureTransport.TransferFailure -> "${cause.javaClass.simpleName}/HTTP-${cause.status}"
@@ -359,15 +360,19 @@ class ClipboardSyncBridge(
         } else if (imagePlugin != null) {
             // 优先建立 WebSocket 实时推送通道；断线时自动指数退避重连，并降级为低频 HTTP 轮询。
             pollingWatch = scope.launch {
-                imagePlugin.pushConnected.collect { connected ->
-                    // A successful subscription is evidence the network is back. Don't leave
-                    // the reconnect catch-up behind hours of offline retries.
-                    if (connected) {
-                        session?.retryNow()
-                        mediaRetryAt = 0L
-                        mediaRetryDelay = MEDIA_INITIAL_RETRY_MS
-                    }
+                fun resumeSync() {
+                    session?.retryNow()
+                    mediaRetryAt = 0L
+                    mediaRetryDelay = MEDIA_INITIAL_RETRY_MS
                     wake.trySend(Unit)
+                }
+                // Only release the offline backoff. A settings check must not request
+                // clipboard contents or bypass the server's independent HTTP 429 delay.
+                if (backgroundFallback) launch {
+                    WeTypeDevices.connectionVerified.collect { resumeSync() }
+                }
+                imagePlugin.pushConnected.collect { connected ->
+                    if (connected) resumeSync() else wake.trySend(Unit)
                 }
             }
             imagePlugin.startPush {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -82,6 +83,9 @@ object WeTypeDevices {
 
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
+
+    // 手动查组成功时，paired 可能一直是 true；单独通知运行中的同步，不向下次启动重放。
+    internal val connectionVerified = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private var pairingJob: Job? = null
     private var activeCancelCode: String? = null
@@ -348,6 +352,7 @@ object WeTypeDevices {
         scope.launch {
             try {
                 client.fetchGroup(refreshSession = true)
+                if (isReadyForSync()) connectionVerified.tryEmit(Unit)
                 _status.value = currentIdleStatus()
             } catch (c: CancellationException) {
                 throw c
@@ -372,6 +377,7 @@ object WeTypeDevices {
             try {
                 val failure = transport.testConnection()
                 if (failure == null) {
+                    connectionVerified.tryEmit(Unit)
                     _error.value = null
                     _status.value = "连接正常 · ${currentIdleStatus()}"
                 } else {

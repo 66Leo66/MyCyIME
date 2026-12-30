@@ -136,11 +136,11 @@ internal class WeTypeWebSocketSession(
     val isConnected: Boolean
         get() = !closed.get() && subscribed && sessionKey != null
 
-    /** Connects, runs `/timestamp` + ECDH handshake, and subscribes to server push (`8074/1`). Returns new `serverKey`. */
+    /** Connects, runs `/timestamp` + ECDH handshake, and subscribes to server push (`8074/1`). */
     suspend fun connectAndSubscribe(
         state: WeTypeIdentityState,
         timeoutMs: Long = 15_000L,
-    ): String {
+    ) {
         require(state.uin > 0L) { "WebSocket requires a registered UIN" }
         uin = state.uin
         deviceName = state.deviceName
@@ -231,7 +231,6 @@ internal class WeTypeWebSocketSession(
                 subscribed = true
                 lastActivityMs = nowMs()
                 startHeartbeat()
-                return serverKey
             } finally {
                 bootstrap.wipe()
             }

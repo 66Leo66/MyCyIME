@@ -241,6 +241,32 @@ class ClipboardSyncBridgeTest {
         assertEquals(4, media.pulls)
     }
 
+    @Test fun verifiedDeviceGroupWakesPendingSyncButNotRateLimitedRequests() = exercise(connected = false) { bridge, media ->
+        media.failNext = WeTypeError.Http(400, "API 34")
+        media.notifyRemote()
+        runCurrent()
+        assertEquals(1, media.pulls)
+        WeTypeDevices.connectionVerified.tryEmit(Unit)
+        runCurrent()
+        assertEquals(2, media.pulls)
+        WeTypeDevices.connectionVerified.tryEmit(Unit)
+        runCurrent()
+        assertEquals("testing connectivity alone should not fetch clipboard data", 2, media.pulls)
+
+        media.failNext = WeTypeError.Http(429, "API 34")
+        media.notifyRemote()
+        runCurrent()
+        WeTypeDevices.connectionVerified.tryEmit(Unit)
+        advanceTimeBy(60_000)
+        assertEquals(3, media.pulls)
+        runCurrent()
+        assertEquals(4, media.pulls)
+        bridge.stop()
+        WeTypeDevices.connectionVerified.tryEmit(Unit)
+        advanceTimeBy(60_000)
+        assertEquals(4, media.pulls)
+    }
+
     @Test fun failedPushNotificationPullRetriesWhileHidden() = exercise { _, media ->
         media.failNext = java.io.IOException("offline")
         media.notifyRemote()
